@@ -1,6 +1,18 @@
 # Polaris HTTP Server: High-Performance Pure-R HTTP/1.1 REST Daemon
 # Multi-path socket routing daemon providing RESTful JSON and GeoJSON APIs
 
+polaris_write_http_json <- function(conn, status_code, response_body) {
+  body_bytes <- charToRaw(enc2utf8(response_body))
+  resp_header <- paste0(
+    "HTTP/1.1 ", status_code, "\r\n",
+    "Content-Type: application/json; charset=utf-8\r\n",
+    "Access-Control-Allow-Origin: *\r\n",
+    "Content-Length: ", length(body_bytes), "\r\n",
+    "Connection: close\r\n\r\n"
+  )
+  writeBin(c(charToRaw(resp_header), body_bytes), conn)
+}
+
 #' Start Polaris HTTP/1.1 Daemon Server
 #'
 #' Binds a listening TCP socket, dispatching HTTP requests to routing, matching,
@@ -136,16 +148,7 @@ polaris_start_server <- function(port = 8080L, graph = NULL, max_requests = Inf)
     }
 
     # Send HTTP/1.1 response
-    resp_header <- paste(
-      sprintf("HTTP/1.1 %s\r", status_code),
-      "Content-Type: application/json; charset=utf-8\r",
-      "Access-Control-Allow-Origin: *\r",
-      sprintf("Content-Length: %d\r", nchar(response_body, type = "bytes")),
-      "Connection: close\r\n\r",
-      sep = "\n"
-    )
-
-    writeChar(paste0(resp_header, response_body), conn, eos = NULL)
+    polaris_write_http_json(conn, status_code, response_body)
     close(conn)
   }
 
