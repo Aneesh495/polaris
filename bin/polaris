@@ -10,7 +10,7 @@ get_project_root <- function() {
   file_arg <- grep("--file=", cmd_args, value = TRUE)
   if (length(file_arg) > 0) {
     p <- sub("--file=", "", file_arg[1])
-    return(normalizePath(file.path(dirname(p), "..")))
+    return(normalizePath(file.path(dirname(normalizePath(p, mustWork = TRUE)), "..")))
   }
   normalizePath(getwd())
 }
