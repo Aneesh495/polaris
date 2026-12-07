@@ -226,10 +226,10 @@ make test
 bin/polaris doctor
 
 # Compute shortest path
-bin/polaris route --origin N_0_0 --destination N_9_9 --algo ch
+bin/polaris route --from n_2_2 --to n_3_4 --algo ch
 
 # Compute reachability isochrone
-bin/polaris isochrone --origin N_0_0 --cutoff 600
+bin/polaris isochrone --from n_2_2 --time 600
 
 # Start HTTP REST daemon
 bin/polaris serve --port 8080
@@ -242,15 +242,13 @@ bin/polaris benchmark
 ### HTTP REST API Examples
 ```bash
 # Health check
-curl http://localhost:8080/health
+curl http://localhost:8080/api/v1/health
 
 # Point-to-point routing query
-curl "http://localhost:8080/route?origin=N_0_0&destination=N_9_9&algo=ch"
+curl "http://localhost:8080/api/v1/route?source=n_2_2&target=n_3_4"
 
-# Snap GPS trace to road network
-curl -X POST http://localhost:8080/match \
-  -H "Content-Type: application/json" \
-  -d '[{"lat": 37.7001, "lon": -122.4501}, {"lat": 37.7102, "lon": -122.4503}]'
+# Reachability with the server default origin and cutoff
+curl http://localhost:8080/api/v1/isochrone
 ```
 
 ---
