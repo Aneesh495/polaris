@@ -124,6 +124,9 @@ if (cmd == "doctor") {
     polaris_ch_route(ch_idx, from_id, to_id)
   } else if (algo == "astar") {
     polaris_astar(g, from_id, to_id, metric = metric)
+  } else if (algo == "alt") {
+    alt_idx <- alt_preprocess(g, metric = metric)
+    polaris_alt_route(alt_idx, from_id, to_id)
   } else if (algo == "bidi") {
     polaris_bidirectional_dijkstra(g, from_id, to_id, metric = metric)
   } else {
