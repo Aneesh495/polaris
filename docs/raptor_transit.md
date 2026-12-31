@@ -19,8 +19,8 @@ Round k: Stops reachable with k transit vehicles
 Polaris represents timetable feeds using high-density tabular arrays:
 1. Stops: Array of physical transit stations with latitude, longitude, and stop identifier.
 2. Route Patterns: Sequences of trips that visit the exact same ordered sequence of stops. Grouping trips into patterns allows linear array sweeps instead of searching individual trips.
-3. Stop Times: Arrival and departure seconds relative to midnight for each stop along a trip. Trips within a pattern are sorted strictly chronologically by departure times at the first stop.
-4. Footpaths: Pedestrian transfer edges between nearby stops within maximum walking distance (default 800m), precomputed using KD-Tree nearest neighbor queries.
+3. Stop Times: Arrival and departure seconds relative to midnight for each stop along a trip. Trips within a pattern are sorted by first-stop departure. The builder also verifies that every adjacent pair is nondecreasing in arrival and departure at every stop; only patterns satisfying this condition admit the single-current-trip optimization.
+4. Footpaths: Pedestrian transfer edges between nearby stops within maximum walking distance (default 500m), synthesized using pairwise geographical distances.
 
 ---
 
@@ -48,7 +48,39 @@ In round $k$:
 
 ## 4. Range-RAPTOR Departure Time Windows
 
-For flexible departure time queries $[t_{\text{start}}, t_{\text{end}}]$, Range-RAPTOR executes successive RAPTOR passes iterating backward through departure trips:
-1. Evaluates all departure trips from origin stops within the window.
+For flexible departure time queries $[t_{\text{start}}, t_{\text{end}}]$, Range-the current implementation evaluates successive RAPTOR passes on a configured departure-time sample grid:
+1. Evaluates the sampled departure times in the window.
 2. Self-prunes dominated itineraries using the current Pareto frontier.
-3. Returns the complete set of non-dominated travel options across departure time, total journey duration, and number of transfers.
+3. Returns the non-dominated sampled options by later departure, earlier arrival and fewer transfers. This is not an exact continuous-time profile.
+
+### Overtaking-safe route scan
+
+For an ordered pattern with previous-round arrival labels A(p), one trip
+dominates a later trip when its arrival and departure times are no later at
+every stop. Boarding the first reachable trip and maintaining the lowest
+reachable rank is sufficient: a higher-ranked reachable trip cannot improve
+any later alighting on that route. Compare ranks even when departures tie
+at one stop, since downstream arrivals may differ.
+
+A crossing pattern violates this condition, so selecting the earliest
+departure is not sufficient. Scan each trip independently and remember its
+first position whose departure is at least A(p). Once boarded, every later
+alighting on that same trip is feasible. Any later feasible boarding on that
+trip reaches a subset of those positions with the same scheduled arrival
+times, so storing one boarding witness does not lose an arrival improvement.
+Apply the minimum over those trip witnesses to the current round. Each
+witness stores the exact trip, stop IDs and timetable times.
+
+The builder checks adjacent trip pairs at all P positions in O(TP) time
+for T trips. The crossing-pattern scan examines TP stop events in one
+round with O(1) per-trip boarding state, rather than explicitly enumerating
+all O(TP^2) boarding/alighting pairs. Monotone patterns retain the existing
+single-trip scan. This guarantee concerns complete nonmissing timetable
+rows within one scanned pattern, not general transfer closure, walk-only
+journeys, or unsampled departure profiles.
+
+The native direct-route tests independently enumerate boardable trips and
+compare earliest arrivals across equal departures, overtaking and reordered
+downstream stops, monotone schedules and no-service cases. The selected
+itinerary must name a real trip with the exact feasible departure and
+arrival times. No external GTFS feed or measured network latency is claimed.

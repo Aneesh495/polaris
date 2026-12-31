@@ -206,3 +206,29 @@ for (seed in seq_len(12L)) {
   }
 }
 cat("[RAPTOR] direct timetable oracle: 111 query comparisons and itinerary witnesses.\n")
+
+# Two feeder paths expose a tie at a downstream stop on a non-overtaking
+# pattern. A lower-ranked train must replace a later-ranked boarded train
+# even when both depart that stop at the same time.
+tie_stops <- data.frame(stop_id = c("O", "A", "B", "C"),
+  stop_name = c("O", "A", "B", "C"), stop_lat = 1:4, stop_lon = 0)
+tie_routes <- data.frame(route_id = c("FA", "FB", "R"), route_short_name = c("FA", "FB", "R"))
+tie_trips <- data.frame(route_id = c("FA", "FB", "R", "R"),
+  trip_id = c("FA", "FB", "T01", "T02"), service_id = "DAILY")
+tie_times <- rbind(
+  data.frame(trip_id = "FA", arrival_time = c(28500, 29040), departure_time = c(28500, 29040),
+    stop_id = c("O", "A"), stop_sequence = 1:2),
+  data.frame(trip_id = "FB", arrival_time = c(28500, 29340), departure_time = c(28500, 29340),
+    stop_id = c("O", "B"), stop_sequence = 1:2),
+  data.frame(trip_id = "T01", arrival_time = c(28800, 29400, 30000), departure_time = c(28800, 29400, 30000),
+    stop_id = c("A", "B", "C"), stop_sequence = 1:3),
+  data.frame(trip_id = "T02", arrival_time = c(29100, 29400, 30600), departure_time = c(29100, 29400, 30600),
+    stop_id = c("A", "B", "C"), stop_sequence = 1:3))
+tie_net <- build_raptor_network(create_synthetic_gtfs(tie_stops, tie_routes, tie_trips, tie_times),
+  max_transfer_walk_meters = 0)
+tie_result <- polaris_raptor(tie_net, "O", "C", 28500L, max_rounds = 2L)
+assert_true(length(tie_result) == 1L && tie_result[[1L]]$arrival_time == "08:20:00",
+  "Earlier rank with tied departure wins two-leg monotone journey")
+assert_true(length(tie_result) == 1L &&
+    identical(vapply(tie_result[[1L]]$legs, function(leg) leg$trip_id, character(1L)), c("FB", "T01")),
+  "Equal downstream departure retains correct feeder and trip witness")

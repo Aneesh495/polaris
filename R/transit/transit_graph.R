@@ -60,7 +60,7 @@ build_raptor_network <- function(feed, max_transfer_walk_meters = 500.0,
   cat(sprintf("[polaris-raptor] Identified %d canonical route patterns across %d trips.\n",
               length(patterns), length(trip_stops)))
 
-  # 3. For each route pattern, sort trips by departure time at the first stop
+  # 3. Establish whether this ordering is non-overtaking at every stop.
   for (r_id in names(patterns)) {
     t_ids <- patterns[[r_id]]$trip_ids
     first_deps <- integer(length(t_ids))
@@ -68,7 +68,21 @@ build_raptor_network <- function(feed, max_transfer_walk_meters = 500.0,
       first_deps[i] <- trip_deps[[t_ids[i]]][1L]
     }
     ord <- order(first_deps)
-    patterns[[r_id]]$trip_ids <- t_ids[ord]
+    ordered <- t_ids[ord]
+    patterns[[r_id]]$trip_ids <- ordered
+    non_overtaking <- TRUE
+    if (length(ordered) > 1L) {
+      for (i in seq_len(length(ordered) - 1L)) {
+        earlier <- ordered[i]
+        later <- ordered[i + 1L]
+        if (!isTRUE(all(trip_deps[[earlier]] <= trip_deps[[later]]) &&
+                    all(trip_arrs[[earlier]] <= trip_arrs[[later]]))) {
+          non_overtaking <- FALSE
+          break
+        }
+      }
+    }
+    patterns[[r_id]]$non_overtaking <- non_overtaking
   }
 
   # 4. Inverted index: stop_id -> list of route pattern IDs

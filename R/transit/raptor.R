@@ -100,7 +100,42 @@ polaris_raptor <- function(raptor_net, origin_stop_id, target_stop_id,
       p_stops <- pattern$stops
       p_trips <- pattern$trip_ids
 
+      # A single onboard trip suffices only when trip order is monotone
+      # at every arrival and departure. Crossing patterns retain one
+      # earliest feasible boarding witness per trip instead.
+      if (!isTRUE(pattern$non_overtaking)) {
+        for (trip_id in p_trips) {
+          board_stop <- NULL
+          board_time <- 0L
+          for (pos in seq_along(p_stops)) {
+            p_id <- p_stops[pos]
+            p_idx <- raptor_net$stop_to_idx[[p_id]]
+            if (!is.null(board_stop)) {
+              arr_time <- raptor_net$trip_arrs[[trip_id]][pos]
+              if (!is.na(arr_time) && arr_time < min(Tau[k_curr, p_idx], Tau_best[tgt_idx])) {
+                Tau[k_curr, p_idx] <- arr_time
+                Tau_best[p_idx] <- min(Tau_best[p_idx], arr_time)
+                marked_stops[p_idx] <- TRUE
+                parent_info[[k_curr]][[p_idx]] <- list(
+                  type = "trip", trip_id = trip_id, route_id = r_id,
+                  from_stop = board_stop, to_stop = p_id,
+                  board_time = board_time, alight_time = arr_time)
+              }
+            } else {
+              dep_time <- raptor_net$trip_deps[[trip_id]][pos]
+              if (!is.na(dep_time) && is.finite(Tau[k_prev, p_idx]) &&
+                  dep_time >= Tau[k_prev, p_idx]) {
+                board_stop <- p_id
+                board_time <- dep_time
+              }
+            }
+          }
+        }
+        next
+      }
+
       curr_trip_id <- NULL
+      curr_trip_rank <- Inf
       board_stop_id <- NULL
       board_time_sec <- 0L
 
@@ -132,12 +167,15 @@ polaris_raptor <- function(raptor_net, origin_stop_id, target_stop_id,
         t_prev_arr <- Tau[k_prev, p_idx]
         if (!is.infinite(t_prev_arr)) {
           # Scan trips to find earliest departure
-          for (t_cand in p_trips) {
+          for (rank in seq_along(p_trips)) {
+            t_cand <- p_trips[rank]
             dep_cand <- raptor_net$trip_deps[[t_cand]][pos]
             if (dep_cand >= t_prev_arr) {
-              # If we have no trip yet, or this trip departs earlier than curr_trip at pos
-              if (is.null(curr_trip_id) || dep_cand < raptor_net$trip_deps[[curr_trip_id]][pos]) {
+              # Rank rather than departure alone: a tied departure can
+              # have an earlier downstream arrival in the monotone order.
+              if (rank < curr_trip_rank) {
                 curr_trip_id <- t_cand
+                curr_trip_rank <- rank
                 board_stop_id <- p_id
                 board_time_sec <- dep_cand
               }
