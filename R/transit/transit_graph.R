@@ -70,8 +70,11 @@ build_raptor_network <- function(feed, max_transfer_walk_meters = 500.0,
     ord <- order(first_deps)
     ordered <- t_ids[ord]
     patterns[[r_id]]$trip_ids <- ordered
-    non_overtaking <- TRUE
-    if (length(ordered) > 1L) {
+    ordered_deps <- unname(trip_deps[ordered])
+    ordered_arrs <- unname(trip_arrs[ordered])
+    non_overtaking <- all(vapply(c(ordered_deps, ordered_arrs),
+      function(times) all(is.finite(times)), logical(1L)))
+    if (non_overtaking && length(ordered) > 1L) {
       for (i in seq_len(length(ordered) - 1L)) {
         earlier <- ordered[i]
         later <- ordered[i + 1L]
@@ -83,6 +86,12 @@ build_raptor_network <- function(feed, max_transfer_walk_meters = 500.0,
       }
     }
     patterns[[r_id]]$non_overtaking <- non_overtaking
+    if (non_overtaking) {
+      # Transpose once into contiguous per-stop vectors in the proven rank order.
+      # The query then searches scalar array entries without assembling a vector.
+      patterns[[r_id]]$departures_by_stop <- lapply(seq_along(patterns[[r_id]]$stops),
+        function(pos) vapply(ordered_deps, function(times) times[pos], numeric(1L)))
+    }
   }
 
   # 4. Inverted index: stop_id -> list of route pattern IDs
