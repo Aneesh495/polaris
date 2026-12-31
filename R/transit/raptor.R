@@ -1,3 +1,13 @@
+# Return the first rank whose departure is not earlier than the query.
+# Work counter is optional and is not part of the public itinerary.
+raptor_first_departure <- function(departure, threshold, work = NULL) {
+  for (rank in seq_along(departure)) {
+    if (!is.null(work)) work$comparisons <- work$comparisons + 1L
+    if (departure[rank] >= threshold) return(as.integer(rank))
+  }
+  0L
+}
+
 # Polaris Public Transit: RAPTOR Round-Based Public Transit Routing
 # Multi-criteria Pareto-optimal journey planning: arrival time vs transfer count
 
@@ -166,21 +176,13 @@ polaris_raptor <- function(raptor_net, origin_stop_id, target_stop_id,
         # Can we board an earlier trip departing p_id at or after Tau[k_prev, p_idx]?
         t_prev_arr <- Tau[k_prev, p_idx]
         if (!is.infinite(t_prev_arr)) {
-          # Scan trips to find earliest departure
-          for (rank in seq_along(p_trips)) {
-            t_cand <- p_trips[rank]
-            dep_cand <- raptor_net$trip_deps[[t_cand]][pos]
-            if (dep_cand >= t_prev_arr) {
-              # Rank rather than departure alone: a tied departure can
-              # have an earlier downstream arrival in the monotone order.
-              if (rank < curr_trip_rank) {
-                curr_trip_id <- t_cand
-                curr_trip_rank <- rank
-                board_stop_id <- p_id
-                board_time_sec <- dep_cand
-              }
-              break
-            }
+          departure <- vapply(p_trips, function(t) raptor_net$trip_deps[[t]][pos], numeric(1L))
+          rank <- raptor_first_departure(departure, t_prev_arr)
+          if (rank != 0L && rank < curr_trip_rank) {
+            curr_trip_id <- p_trips[rank]
+            curr_trip_rank <- rank
+            board_stop_id <- p_id
+            board_time_sec <- departure[rank]
           }
         }
       }

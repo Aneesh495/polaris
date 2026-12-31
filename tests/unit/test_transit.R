@@ -232,3 +232,29 @@ assert_true(length(tie_result) == 1L && tie_result[[1L]]$arrival_time == "08:20:
 assert_true(length(tie_result) == 1L &&
     identical(vapply(tie_result[[1L]]$legs, function(leg) leg$trip_id, character(1L)), c("FB", "T01")),
   "Equal downstream departure retains correct feeder and trip witness")
+
+# Monotone per-stop departure ranks: compare the real lookup against an
+# independent vector predicate, retaining the first rank on equal departures.
+lookup_count <- 0L
+for (n in c(0L, 1L, 8L, 32L, 257L, 4096L)) {
+  departure <- sort(28000L + (seq_len(n) %/% 3L) * 4L)
+  thresholds <- unique(c(27999, departure[seq.int(1L, max(1L, n), by = max(1L, n %/% 32L))], 99999))
+  for (threshold in thresholds[!is.na(thresholds)]) {
+    expected <- which(departure >= threshold)
+    rank <- raptor_first_departure(departure, threshold)
+    assert_true(rank == if (length(expected)) expected[1L] else 0L,
+      "First feasible monotone departure preserves equality and missing service")
+    lookup_count <- lookup_count + 1L
+  }
+}
+cat(sprintf("[RAPTOR-LOOKUP] %d independent lower-bound checks\n", lookup_count))
+work <- new.env(parent = emptyenv())
+work$comparisons <- 0L
+departures <- 28000L + seq_len(4096L)
+for (threshold in 32000:32255) {
+  expected <- which(departures >= threshold)
+  assert_true(raptor_first_departure(departures, threshold, work) ==
+    if (length(expected)) expected[1L] else 0L, "Late-rank work measurement")
+}
+cat(sprintf("[RAPTOR-LOOKUP] 4096 trips, 256 late queries, comparisons=%d\n", work$comparisons))
+assert_true(work$comparisons > 1000000L, "Literal scan baseline visits most departures")
