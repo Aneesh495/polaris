@@ -81,3 +81,62 @@ range_res <- polaris_range_raptor(
   step_minutes = 5L
 )
 assert_true(length(range_res) >= 1L, "Range RAPTOR returns valid profile")
+
+# Independent scalar objective frontier: compare all triples, retain exact
+# duplicates, and return the original record identities in input order.
+profile_literal <- function(rows) {
+  d <- vapply(rows, function(x) gtfs_time_to_seconds(x$departure_time), numeric(1L))
+  a <- vapply(rows, function(x) gtfs_time_to_seconds(x$arrival_time), numeric(1L))
+  k <- vapply(rows, function(x) x$transfers, numeric(1L))
+  keep <- vapply(seq_along(rows), function(i) {
+    !any(d >= d[i] & a <= a[i] & k <= k[i] & (d > d[i] | a < a[i] | k < k[i]))
+  }, logical(1L))
+  rows[keep]
+}
+profile_rows <- function(d, a, k) {
+  lapply(seq_along(d), function(i) list(id = i, departure_time = seconds_to_gtfs_time(d[i]),
+        arrival_time = seconds_to_gtfs_time(a[i]), transfers = k[i]))
+}
+for (n in c(1L, 8L, 32L, 33L, 64L, 129L)) {
+  for (seed in seq_len(20L)) {
+    i <- seq_len(n)
+    d <- 28000L + (i * (seed + 13L)) %% 21L
+    a <- d + 100L + (i * (seed + 3L)) %% 50L
+    k <- (i + seed) %% 8L
+    rows <- profile_rows(d, a, k)
+    assert_true(identical(polaris_profile_frontier(rows), profile_literal(rows)),
+                "Profile skyline preserves strict three-objective dominance and stable order")
+    rows <- rev(rows)
+    assert_true(identical(polaris_profile_frontier(rows), profile_literal(rows)),
+                "Reversed profile keeps matching original order")
+  }
+}
+ties <- profile_rows(rep(28000L, 40L), rep(28100L, 40L), rep(0L, 40L))
+assert_equal(length(polaris_profile_frontier(ties)), 40L, "Equal triples are not strict dominance")
+assert_true(identical(polaris_profile_frontier(list()), list()), "Empty profile")
+cat("[PROFILE] 240 ordered and reversed finite Pareto profiles, duplicate and empty controls passed.\n")
+
+# Paired isolated timing: same parsed objectives and independently verified
+# output, nine alternating samples. Small input deliberately remains direct.
+for (n in c(8L, 2400L)) {
+  rows <- profile_rows(28000L + seq_len(n), 28100L + seq_len(n), rep(0L, n))
+  assert_true(identical(polaris_profile_frontier(rows), profile_literal(rows)), "Profile timing exact output")
+  reps <- if (n == 8L) 200L else 1L
+  measure <- function(fn) {
+    before <- proc.time()[["elapsed"]]
+    for (j in seq_len(reps)) fn(rows)
+    (proc.time()[["elapsed"]] - before) / reps
+  }
+  measure(profile_literal)
+  measure(polaris_profile_frontier)
+  old <- new <- numeric(9L)
+  for (j in seq_len(9L)) {
+    if (j %% 2L == 1L) {
+      old[j] <- measure(profile_literal); new[j] <- measure(polaris_profile_frontier)
+    } else {
+      new[j] <- measure(polaris_profile_frontier); old[j] <- measure(profile_literal)
+    }
+  }
+  cat(sprintf("[PROFILE] n=%d literal_median_ms=%.3f skyline_median_ms=%.3f samples=9 reps=%d\n",
+              n, median(old) * 1000, median(new) * 1000, reps))
+}
