@@ -84,3 +84,24 @@ compare earliest arrivals across equal departures, overtaking and reordered
 downstream stops, monotone schedules and no-service cases. The selected
 itinerary must name a real trip with the exact feasible departure and
 arrival times. No external GTFS feed or measured network latency is claimed.
+
+### Indexed monotone departure search
+
+For a proved non-overtaking pattern, adjacent trip ranks have nondecreasing
+arrival and departure times at every stop. At construction, transpose the
+departure sequences into one numeric vector per stop in that same rank
+order. The predicate departure >= readiness is therefore monotone. A
+lower-bound binary search returns the first feasible rank, including equal
+departure ties; it returns no candidate after the final departure. The
+existing route scan still uses the earliest-ranked boarded trip and
+retains the independent per-trip path for crossing patterns.
+
+The index requires O(TP) additional scalar storage for T trips and P stops
+and O(TP) transposition work after the rank proof. Readiness lookup is
+O(log T) scalar comparisons instead of O(T), without per-query vector
+materialization for compiled patterns. The instrumented native tests
+compare literal rank predicates across empty, small, duplicate and large
+vectors and count comparisons for 256 late queries over 4,096 trips.
+Actual queries over a 1,024-trip compiled timetable verify first-rank
+journey witnesses and no-service controls. These counts are algorithmic
+work, not wall-clock or end-to-end throughput claims.

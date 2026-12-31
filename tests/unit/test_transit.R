@@ -232,3 +232,60 @@ assert_true(length(tie_result) == 1L && tie_result[[1L]]$arrival_time == "08:20:
 assert_true(length(tie_result) == 1L &&
     identical(vapply(tie_result[[1L]]$legs, function(leg) leg$trip_id, character(1L)), c("FB", "T01")),
   "Equal downstream departure retains correct feeder and trip witness")
+
+# Monotone per-stop departure ranks: compare the real lookup against an
+# independent vector predicate, retaining the first rank on equal departures.
+lookup_count <- 0L
+for (n in c(0L, 1L, 8L, 32L, 257L, 4096L)) {
+  departure <- sort(28000L + (seq_len(n) %/% 3L) * 4L)
+  thresholds <- unique(c(27999, departure[seq.int(1L, max(1L, n), by = max(1L, n %/% 32L))], 99999))
+  for (threshold in thresholds[!is.na(thresholds)]) {
+    expected <- which(departure >= threshold)
+    rank <- raptor_first_departure(departure, threshold)
+    assert_true(rank == if (length(expected)) expected[1L] else 0L,
+      "First feasible monotone departure preserves equality and missing service")
+    lookup_count <- lookup_count + 1L
+  }
+}
+cat(sprintf("[RAPTOR-LOOKUP] %d independent lower-bound checks\n", lookup_count))
+work <- new.env(parent = emptyenv())
+work$comparisons <- 0L
+departures <- 28000L + seq_len(4096L)
+for (threshold in 32000:32255) {
+  expected <- which(departures >= threshold)
+  assert_true(raptor_first_departure(departures, threshold, work) ==
+    if (length(expected)) expected[1L] else 0L, "Late-rank work measurement")
+}
+cat(sprintf("[RAPTOR-LOOKUP] 4096 trips, 256 late queries, comparisons=%d\n", work$comparisons))
+assert_true(work$comparisons <= 13L * 256L, "Monotone lower bound visits at most thirteen ranks per query")
+
+# Real indexed network, not merely a helper benchmark. Use equal departure
+# pairs and alternating source stops; compare actual itinerary and trip rank.
+many_starts <- 28000L + (seq_len(1024L) %/% 2L) * 5L
+many_arr <- cbind(many_starts, many_starts + 100L, many_starts + 200L)
+many_net <- overtaking_network(many_arr)
+many_pattern <- many_net$patterns[[1L]]
+assert_true(isTRUE(many_pattern$non_overtaking) && length(many_pattern$departures_by_stop) == 3L,
+  "Monotone network contains all prebuilt departure vectors")
+for (pos in 1:3) {
+  assert_true(identical(many_pattern$departures_by_stop[[pos]],
+    as.numeric(many_arr[, pos])), "Prebuilt departure orders preserve ties")
+}
+for (from in 1:2) {
+  for (threshold in c(27999L, 28000L, 28101L, 29499L, 30560L, 31000L)) {
+    when <- threshold + (from - 1L) * 100L
+    res <- polaris_raptor(many_net, many_net$stop_ids[from], many_net$stop_ids[3L],
+      when, max_rounds = 1L)
+    literal <- which(many_arr[, from] >= when)
+    if (!length(literal)) {
+      assert_equal(length(res), 0L, "Indexed real route has no later departure")
+    } else {
+      assert_true(length(res) == 1L && res[[1L]]$legs[[1L]]$trip_id ==
+          sprintf("T%02d", literal[1L]) &&
+          res[[1L]]$legs[[1L]]$alight_time == many_arr[literal[1L], 3L] &&
+          res[[1L]]$legs[[1L]]$board_time == many_arr[literal[1L], from],
+        "Indexed real route preserves first feasible rank witness")
+    }
+  }
+}
+cat("[RAPTOR-LOOKUP] 12 direct queries on a 1024-trip compiled route, including ties and missing service.\n")
