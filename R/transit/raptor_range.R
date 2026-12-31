@@ -40,30 +40,50 @@ polaris_range_raptor <- function(raptor_net, origin_stop_id, target_stop_id,
     return(list())
   }
 
-  # Filter global Pareto dominance:
-  # Itinerary A dominates B if arr(A) <= arr(B) AND xfer(A) <= xfer(B) AND dep(A) >= dep(B)
-  is_dominated <- logical(length(all_itineraries))
+  polaris_profile_frontier(all_itineraries)
+}
 
-  for (i in seq_along(all_itineraries)) {
-    a <- all_itineraries[[i]]
-    a_dep <- gtfs_time_to_seconds(a$departure_time)
-    a_arr <- gtfs_time_to_seconds(a$arrival_time)
-    a_xfer <- a$transfers
+# Stable sampled profile frontier. Equal triples are all retained because
+# dominance requires strict improvement on at least one objective.
+polaris_profile_frontier <- function(itineraries) {
+  n <- length(itineraries)
+  if (n == 0L) return(list())
+  dep <- vapply(itineraries, function(x) gtfs_time_to_seconds(x$departure_time), numeric(1L))
+  arr <- vapply(itineraries, function(x) gtfs_time_to_seconds(x$arrival_time), numeric(1L))
+  transfers <- vapply(itineraries, function(x) x$transfers, numeric(1L))
+  if (anyNA(dep) || anyNA(arr) || anyNA(transfers)) stop("Invalid profile objective")
 
-    for (j in seq_along(all_itineraries)) {
-      if (i == j || is_dominated[j]) next
-      b <- all_itineraries[[j]]
-      b_dep <- gtfs_time_to_seconds(b$departure_time)
-      b_arr <- gtfs_time_to_seconds(b$arrival_time)
-      b_xfer <- b$transfers
-
-      if (b_dep >= a_dep && b_arr <= a_arr && b_xfer <= a_xfer &&
-          (b_dep > a_dep || b_arr < a_arr || b_xfer < a_xfer)) {
-        is_dominated[i] <- TRUE
-        break
-      }
-    }
+  # The direct vector comparison is cheaper on very small profiles.
+  if (n <= 32L) {
+    keep <- vapply(seq_len(n), function(i) {
+      !any(dep >= dep[i] & arr <= arr[i] & transfers <= transfers[i] &
+           (dep > dep[i] | arr < arr[i] | transfers < transfers[i]))
+    }, logical(1L))
+    return(itineraries[keep])
   }
 
-  all_itineraries[!is_dominated]
+  # Process later departure groups first. For each transfer count, keep
+  # the minimum arrival in previous groups and in the current group.
+  # Within a departure group, order by transfers then arrival; duplicates
+  # at identical count and arrival are not strict improvements.
+  rank <- match(transfers, sort(unique(transfers)))
+  nrank <- max(rank)
+  prior <- rep(Inf, nrank)
+  same <- rep(Inf, nrank)
+  keep <- rep(TRUE, n)
+  previous_dep <- NULL
+  for (i in order(-dep, rank, arr, seq_len(n))) {
+    if (!is.null(previous_dep) && dep[i] != previous_dep) {
+      prior <- pmin(prior, same)
+      same[] <- Inf
+    }
+    previous_dep <- dep[i]
+    r <- rank[i]
+    earlier_group <- min(prior[seq_len(r)]) <= arr[i]
+    same_count <- same[r] < arr[i]
+    fewer_transfers <- r > 1L && min(same[seq_len(r - 1L)]) <= arr[i]
+    keep[i] <- !(earlier_group || same_count || fewer_transfers)
+    same[r] <- min(same[r], arr[i])
+  }
+  itineraries[keep]
 }
