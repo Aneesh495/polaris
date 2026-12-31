@@ -140,3 +140,95 @@ for (n in c(8L, 2400L)) {
   cat(sprintf("[PROFILE] n=%d literal_median_ms=%.3f skyline_median_ms=%.3f samples=9 reps=%d\n",
               n, median(old) * 1000, median(new) * 1000, reps))
 }
+
+# Build a real pattern containing trains with identical stops but different
+# running times. Disable synthetic walking so the timetable is the only path.
+overtaking_network <- function(arrivals, departures = arrivals) {
+  stop_ids <- c("A", "B", "C", "D")[seq_len(ncol(arrivals))]
+  trip_ids <- sprintf("T%02d", seq_len(nrow(arrivals)))
+  stops <- data.frame(stop_id = stop_ids, stop_name = stop_ids,
+    stop_lat = seq_along(stop_ids), stop_lon = rep(0, length(stop_ids)))
+  routes <- data.frame(route_id = "R", route_short_name = "R")
+  trips <- data.frame(route_id = "R", trip_id = trip_ids, service_id = "DAILY")
+  times <- do.call(rbind, lapply(seq_along(trip_ids), function(i) {
+    data.frame(trip_id = trip_ids[i], arrival_time = arrivals[i, ],
+      departure_time = departures[i, ], stop_id = stop_ids,
+      stop_sequence = seq_along(stop_ids))
+  }))
+  build_raptor_network(create_synthetic_gtfs(stops, routes, trips, times),
+    max_transfer_walk_meters = 0)
+}
+literal_direct_arrival <- function(arrivals, departures, from, to, when) {
+  possible <- departures[, from] >= when
+  if (!any(possible)) return(Inf)
+  min(arrivals[possible, to])
+}
+check_direct_pattern <- function(arrivals, departures, from, to, when, name) {
+  net <- overtaking_network(arrivals, departures)
+  ids <- net$stop_ids
+  result <- polaris_raptor(net, ids[from], ids[to], when, max_rounds = 1L)
+  expected <- literal_direct_arrival(arrivals, departures, from, to, when)
+  actual <- if (length(result)) gtfs_time_to_seconds(result[[1L]]$arrival_time) else Inf
+  assert_true(actual == expected, name)
+  if (length(result)) {
+    leg <- result[[1L]]$legs[[1L]]
+    t <- match(leg$trip_id, sprintf("T%02d", seq_len(nrow(arrivals))))
+    assert_true(length(result[[1L]]$legs) == 1L && !is.na(t) &&
+        leg$from_stop == ids[from] && leg$to_stop == ids[to] &&
+        leg$board_time == departures[t, from] && leg$board_time >= when &&
+        leg$alight_time == arrivals[t, to] && leg$alight_time == actual,
+      paste(name, "actual itinerary witness"))
+  }
+}
+overtake <- rbind(c(28800, 29400, 32400), c(29100, 29200, 30600))
+check_direct_pattern(overtake, overtake, 1L, 3L, 28740L, "Later departing train overtakes")
+check_direct_pattern(overtake, overtake, 2L, 3L, 29150L, "Downstream departure order reverses")
+equal_departure <- rbind(c(28800, 29400, 32400), c(28800, 29200, 30600))
+check_direct_pattern(equal_departure, equal_departure, 1L, 3L, 28800L,
+  "Equal-departure express reaches destination first")
+
+# Independent board/alight enumeration across monotone and overtaking
+# schedules, and a no-service control. Avoid any timing-dependent data.
+for (seed in seq_len(12L)) {
+  starts <- 28000L + seq_len(5L) * 60L
+  arrivals <- t(vapply(seq_along(starts), function(i) {
+    s <- starts[i]
+    first <- if (seed %% 2L) 30L + (i * seed * 17L) %% 400L else 100L
+    second <- if (seed %% 2L) 30L + (i * seed * 31L) %% 500L else 100L
+    c(s, s + first, s + first + second, s + first + second + 80L)
+  }, numeric(4L)))
+  departures <- arrivals
+  for (from in 1:3) {
+    for (when in c(28000L, 28200L, 29000L)) {
+      check_direct_pattern(arrivals, departures, from, 4L, when,
+        sprintf("Literal direct route oracle seed=%d from=%d when=%d", seed, from, when))
+    }
+  }
+}
+cat("[RAPTOR] direct timetable oracle: 111 query comparisons and itinerary witnesses.\n")
+
+# Two feeder paths expose a tie at a downstream stop on a non-overtaking
+# pattern. A lower-ranked train must replace a later-ranked boarded train
+# even when both depart that stop at the same time.
+tie_stops <- data.frame(stop_id = c("O", "A", "B", "C"),
+  stop_name = c("O", "A", "B", "C"), stop_lat = 1:4, stop_lon = 0)
+tie_routes <- data.frame(route_id = c("FA", "FB", "R"), route_short_name = c("FA", "FB", "R"))
+tie_trips <- data.frame(route_id = c("FA", "FB", "R", "R"),
+  trip_id = c("FA", "FB", "T01", "T02"), service_id = "DAILY")
+tie_times <- rbind(
+  data.frame(trip_id = "FA", arrival_time = c(28500, 29040), departure_time = c(28500, 29040),
+    stop_id = c("O", "A"), stop_sequence = 1:2),
+  data.frame(trip_id = "FB", arrival_time = c(28500, 29340), departure_time = c(28500, 29340),
+    stop_id = c("O", "B"), stop_sequence = 1:2),
+  data.frame(trip_id = "T01", arrival_time = c(28800, 29400, 30000), departure_time = c(28800, 29400, 30000),
+    stop_id = c("A", "B", "C"), stop_sequence = 1:3),
+  data.frame(trip_id = "T02", arrival_time = c(29100, 29400, 30600), departure_time = c(29100, 29400, 30600),
+    stop_id = c("A", "B", "C"), stop_sequence = 1:3))
+tie_net <- build_raptor_network(create_synthetic_gtfs(tie_stops, tie_routes, tie_trips, tie_times),
+  max_transfer_walk_meters = 0)
+tie_result <- polaris_raptor(tie_net, "O", "C", 28500L, max_rounds = 2L)
+assert_true(length(tie_result) == 1L && tie_result[[1L]]$arrival_time == "08:20:00",
+  "Earlier rank with tied departure wins two-leg monotone journey")
+assert_true(length(tie_result) == 1L &&
+    identical(vapply(tie_result[[1L]]$legs, function(leg) leg$trip_id, character(1L)), c("FB", "T01")),
+  "Equal downstream departure retains correct feeder and trip witness")
