@@ -137,3 +137,20 @@ for (seed in seq_len(24L)) {
     assert_true(check_query(net,"A","H",start,k), "Mixed directed graph literal frontier and witness")
 }
 cat("[WALK] 216 independent mixed frontier and witness controls passed.\n")
+
+# Structural work on a reverse-listed directed chain. The independent
+# repeated-relaxation oracle requires repeated passes in this order;
+# the heap closure settles each reachable stop and scans each edge once.
+chain_ids <- rev(sprintf("N%03d", seq_len(256L)))
+chain_edges <- lapply(seq_len(255L), function(i)
+  list(sprintf("N%03d", i), sprintf("N%03d", i+1L), 1))
+chain <- make_walk_net(chain_ids, chain_edges)
+work <- new.env(parent=emptyenv()); work$settled <- 0L; work$relaxations <- 0L
+initial <- rep(Inf, length(chain_ids)); origin <- chain$stop_to_idx[["N001"]]
+initial[origin] <- 0
+closed <- raptor_walk_closure(chain, initial, vector("list", length(chain_ids)), origin, 1L, work)
+expected <- literal_labels(chain, "N001", 0, 1L)[[1L]]
+assert_true(identical(closed$labels, expected), "Heap closure matches reverse-chain literal distances")
+assert_equal(work$settled, 256L, "Each chain stop settled once")
+assert_equal(work$relaxations, 255L, "Each directed chain edge scanned once")
+cat(sprintf("[WALK] chain settled=%d relaxations=%d\n", work$settled, work$relaxations))
