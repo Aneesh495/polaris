@@ -11,6 +11,46 @@ raptor_first_departure <- function(departure, threshold, work = NULL) {
   if (lo <= length(departure)) as.integer(lo) else 0L
 }
 
+# Multi-source shortest-path closure in the walking graph. Labels copied
+# from the previous round are already closed, so only new improvements
+# need to enter the heap. Parents retain the exact round of their witness.
+raptor_walk_closure <- function(net, labels, parents, seeds, round, work = NULL) {
+  n <- length(labels)
+  queue <- polaris_indexed_pq(initial_capacity = max(1L, min(1024L, n)))
+  settled <- rep(FALSE, n)
+  improved <- rep(FALSE, n)
+  for (i in seeds) {
+    if (is.finite(labels[i])) {
+      queue$push(as.character(i), labels[i])
+      improved[i] <- TRUE
+    }
+  }
+  while (!queue$is_empty()) {
+    top <- queue$pop()
+    u <- as.integer(top$element)
+    if (settled[u]) next
+    settled[u] <- TRUE
+    if (!is.null(work)) work$settled <- work$settled + 1L
+    from <- net$idx_to_stop[u]
+    for (fp in net$footpaths[[from]]) {
+      v <- net$stop_to_idx[[fp$to_stop]]
+      duration <- fp$duration_sec
+      if (is.null(v) || length(duration) != 1L || !is.finite(duration) || duration < 0)
+        stop("Invalid directed footpath")
+      if (!is.null(work)) work$relaxations <- work$relaxations + 1L
+      arrival <- labels[u] + duration
+      if (arrival < labels[v]) {
+        labels[v] <- arrival
+        parents[[v]] <- list(type = "walk", from_stop = from, to_stop = fp$to_stop,
+                             duration_sec = duration, from_round = round)
+        improved[v] <- TRUE
+        queue$push(as.character(v), arrival)
+      }
+    }
+  }
+  list(labels = labels, parents = parents, improved = improved)
+}
+
 # Polaris Public Transit: RAPTOR Round-Based Public Transit Routing
 # Multi-criteria Pareto-optimal journey planning: arrival time vs transfer count
 
@@ -56,33 +96,12 @@ polaris_raptor <- function(raptor_net, origin_stop_id, target_stop_id,
   Tau[1L, orig_idx] <- departure_time_sec
   Tau_best[orig_idx] <- departure_time_sec
 
-  # Relax footpaths from origin
-  orig_footpaths <- raptor_net$footpaths[[s_orig]]
-  if (!is.null(orig_footpaths)) {
-    for (fp in orig_footpaths) {
-      fp_idx <- raptor_net$stop_to_idx[[fp$to_stop]]
-      arr_fp <- departure_time_sec + fp$duration_sec
-      if (arr_fp < Tau[1L, fp_idx]) {
-        Tau[1L, fp_idx] <- arr_fp
-        Tau_best[fp_idx] <- arr_fp
-        parent_info[[1L]][[fp_idx]] <- list(
-          type = "walk",
-          from_stop = s_orig,
-          to_stop = fp$to_stop,
-          duration_sec = fp$duration_sec
-        )
-      }
-    }
-  }
-
-  # Marked stops from round 0
-  marked_stops <- rep(FALSE, n_stops)
-  marked_stops[orig_idx] <- TRUE
-  if (!is.null(orig_footpaths)) {
-    for (fp in orig_footpaths) {
-      marked_stops[raptor_net$stop_to_idx[[fp$to_stop]]] <- TRUE
-    }
-  }
+  # Round zero is the complete reachable walking subgraph.
+  closed <- raptor_walk_closure(raptor_net, Tau[1L, ], parent_info[[1L]], orig_idx, 1L)
+  Tau[1L, ] <- closed$labels
+  Tau_best <- closed$labels
+  parent_info[[1L]] <- closed$parents
+  marked_stops <- closed$improved
 
   # Main RAPTOR Rounds
   for (k in 1:max_k) {
@@ -91,6 +110,7 @@ polaris_raptor <- function(raptor_net, origin_stop_id, target_stop_id,
 
     # Copy previous round arrival times as upper bounds
     Tau[k_curr, ] <- Tau[k_prev, ]
+    parent_info[[k_curr]] <- parent_info[[k_prev]]
 
     # Step 1: Accumulate routes serving any marked stop
     marked_routes <- character(0)
@@ -132,7 +152,7 @@ polaris_raptor <- function(raptor_net, origin_stop_id, target_stop_id,
                 parent_info[[k_curr]][[p_idx]] <- list(
                   type = "trip", trip_id = trip_id, route_id = r_id,
                   from_stop = board_stop, to_stop = p_id,
-                  board_time = board_time, alight_time = arr_time)
+                  board_time = board_time, alight_time = arr_time, from_round = k_prev)
               }
             } else {
               dep_time <- raptor_net$trip_deps[[trip_id]][pos]
@@ -171,7 +191,8 @@ polaris_raptor <- function(raptor_net, origin_stop_id, target_stop_id,
               from_stop = board_stop_id,
               to_stop = p_id,
               board_time = board_time_sec,
-              alight_time = arr_time
+              alight_time = arr_time,
+              from_round = k_prev
             )
           }
         }
@@ -195,65 +216,48 @@ polaris_raptor <- function(raptor_net, origin_stop_id, target_stop_id,
       }
     }
 
-    # Step 3: Relax footpaths from stops improved in this round
-    improved_stops <- which(marked_stops)
-    for (p_idx in improved_stops) {
-      p_id <- raptor_net$idx_to_stop[p_idx]
-      p_arr <- Tau[k_curr, p_idx]
-      footpaths_p <- raptor_net$footpaths[[p_id]]
-
-      if (!is.null(footpaths_p)) {
-        for (fp in footpaths_p) {
-          fp_idx <- raptor_net$stop_to_idx[[fp$to_stop]]
-          arr_fp <- p_arr + fp$duration_sec
-          if (arr_fp < min(Tau[k_curr, fp_idx], Tau_best[tgt_idx])) {
-            Tau[k_curr, fp_idx] <- arr_fp
-            Tau_best[fp_idx] <- min(Tau_best[fp_idx], arr_fp)
-            marked_stops[fp_idx] <- TRUE
-
-            parent_info[[k_curr]][[fp_idx]] <- list(
-              type = "walk",
-              from_stop = p_id,
-              to_stop = fp$to_stop,
-              duration_sec = fp$duration_sec
-            )
-          }
-        }
-      }
-    }
+    # Step 3: Close directed walking paths without adding a vehicle round.
+    closed <- raptor_walk_closure(raptor_net, Tau[k_curr, ], parent_info[[k_curr]],
+                                  which(marked_stops), k_curr)
+    Tau[k_curr, ] <- closed$labels
+    parent_info[[k_curr]] <- closed$parents
+    Tau_best <- pmin(Tau_best, closed$labels)
+    marked_stops <- closed$improved
   }
 
   # Step 4: Extract Pareto frontier of itineraries
   itineraries <- list()
   best_arr_so_far <- Inf
 
-  for (k in 1:max_k) {
-    k_curr <- k + 1L
+  # Walking-only and one vehicle both have zero transfers. Select the
+  # faster of these two rows before considering further transfer counts.
+  first_row <- if (Tau[1L, tgt_idx] <= Tau[2L, tgt_idx]) 1L else 2L
+  candidate_rows <- c(first_row, if (max_k >= 2L) seq.int(3L, max_k + 1L) else integer(0))
+  for (k_curr in candidate_rows) {
     arr_k <- Tau[k_curr, tgt_idx]
 
-    if (!is.infinite(arr_k) && arr_k < best_arr_so_far) {
+    if (is.finite(arr_k) && arr_k < best_arr_so_far) {
       best_arr_so_far <- arr_k
-
-      # Backtrack journey
       legs <- list()
       curr_stop_id <- s_tgt
       curr_k <- k_curr
-
-      while (curr_stop_id != s_orig && curr_k >= 1L) {
+      steps <- 0L
+      boardings <- 0L
+      while (curr_stop_id != s_orig) {
+        steps <- steps + 1L
+        if (curr_k < 1L || steps > (max_k + 1L) * n_stops)
+          stop("Invalid RAPTOR predecessor chain")
         c_idx <- raptor_net$stop_to_idx[[curr_stop_id]]
         p_edge <- parent_info[[curr_k]][[c_idx]]
-        if (is.null(p_edge)) break
-
-        legs <- c(list(p_edge), legs)
+        if (is.null(p_edge)) stop("Missing RAPTOR journey predecessor")
         curr_stop_id <- p_edge$from_stop
-
-        if (p_edge$type == "trip") {
-          curr_k <- curr_k - 1L
-        }
+        curr_k <- p_edge$from_round
+        p_edge$from_round <- NULL
+        if (p_edge$type == "trip") boardings <- boardings + 1L
+        legs <- c(list(p_edge), legs)
       }
-
       itineraries[[length(itineraries) + 1L]] <- list(
-        transfers = k - 1L,
+        transfers = as.integer(max(0L, boardings - 1L)),
         departure_time = seconds_to_gtfs_time(departure_time_sec),
         arrival_time = seconds_to_gtfs_time(arr_k),
         duration_minutes = (arr_k - departure_time_sec) / 60.0,

@@ -39,7 +39,7 @@ In round $k$:
    - Maintain the earliest reachable trip $T$ whose scheduled departure at the current stop is $\ge \tau_{k-1}(p_i)$.
    - For subsequent stops $p_j$, update arrival time:
      $$\tau_k(p_j) = \min \{ \tau_{k-1}(p_j), \text{arrivalTime}(T, p_j) \}$$
-3. Relax Footpaths: For all stops $p$ updated in the current round, iterate over precomputed walking transfers $(p, p')$:
+3. Relax Footpaths: Run a multi-source shortest-path closure over directed nonnegative walking edges, seeded by the stops improved in the current round. For every edge $(p,p')$:
    $$\tau_k(p') = \min \{ \tau_k(p'), \tau_k(p) + \text{walkDuration}(p, p') \}$$
 4. Mark updated stops for round $k+1$.
 5. Terminate when no stops are updated or round limit (typically $k=4$ or $5$) is reached.
@@ -76,8 +76,7 @@ for T trips. The crossing-pattern scan examines TP stop events in one
 round with O(1) per-trip boarding state, rather than explicitly enumerating
 all O(TP^2) boarding/alighting pairs. Monotone patterns retain the existing
 single-trip scan. This guarantee concerns complete nonmissing timetable
-rows within one scanned pattern, not general transfer closure, walk-only
-journeys, or unsampled departure profiles.
+rows within one scanned pattern, not unsampled departure profiles or an external GTFS service guarantee.
 
 The native direct-route tests independently enumerate boardable trips and
 compare earliest arrivals across equal departures, overtaking and reordered
@@ -105,3 +104,34 @@ vectors and count comparisons for 256 late queries over 4,096 trips.
 Actual queries over a 1,024-trip compiled timetable verify first-rank
 journey witnesses and no-service controls. These counts are algorithmic
 work, not wall-clock or end-to-end throughput claims.
+
+### Directed walking closure and round-qualified witnesses
+
+At round zero, a multi-source addressable-heap relaxation seeded by the
+origin computes all directed walking paths. At later rounds, the previous
+labels are already closed under walking; only stops with improved transit
+labels need to seed the queue. For each nonnegative walking edge the
+standard Dijkstra invariant applies: extracting the globally minimum
+unsettled arrival fixes it because another unsettled predecessor cannot
+reach it earlier. A strict relaxation records the predecessor, and
+zero-duration cycles cannot introduce an equal-cost parent cycle. Reached
+invalid or negative-duration walking edges are rejected. The worst-case
+closure examines O(E + V) vertices/edges and incurs O((E + V) log V) heap
+work per round; this describes the algorithm, not measured runtime.
+
+A copied arrival label retains its predecessor from an earlier row.
+Trip parent edges record the previous boarding row; walking edges use the
+current row. Backtracking follows those explicit row references rather
+than assuming every label was created in its displayed round, and refuses
+a missing or cyclic witness. Walking-only and one-vehicle journeys both
+have zero transfers; the earlier arrival represents this objective bucket.
+Later return rows strictly improve arrival with additional transfers, and
+the output count is derived from the actual reconstructed boarded trips.
+
+The independent native oracle uses repeated edge relaxation and exhaustive
+board/alight pairs, not the heap or route scan. It tests chained origin and
+post-ride walks, zero cycles, no path, origin=destination, walking versus
+direct transit, and 216 bounded mixed directed timetable queries with
+replayed witnesses. The input fixtures are synthetic; no pedestrian
+accessibility, arbitrary waiting policy, real-world schedule, or exact
+continuous-time profile is claimed.
