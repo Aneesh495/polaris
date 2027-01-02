@@ -134,7 +134,13 @@ polaris_kalman_filter <- function(lats, lons, timestamps,
       # Kalman Gain
       K <- P_pred %*% t(H) %*% S_inv
       x <- x_pred + K %*% y
-      P <- (diag(4) - K %*% H) %*% P_pred
+      # Joseph form, factored through the prediction to retain small
+      # prior covariance terms that may disappear in P_pred itself.
+      # A P_pred A' = (A F) P (A F)' + A Q A'.
+      A <- diag(4) - K %*% H
+      B <- A %*% F
+      P <- B %*% P %*% t(B) + A %*% Q %*% t(A) + K %*% R %*% t(K)
+      P <- (P + t(P)) * 0.5
       out_is_outlier[k] <- FALSE
     }
 
