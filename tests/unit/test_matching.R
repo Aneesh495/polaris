@@ -144,3 +144,61 @@ assert_equal(length(gap_result$matched_points),3L,"All independent singleton seg
 assert_equal(vapply(gap_result$matched_points,function(p) p$edge_id,character(1)),
              c("corr_1","corr_2","corr_3"),"Every singleton projects independently")
 cat("Singleton map matching: exact emission, no candidate, public single ping and three separated pings passed\n")
+
+
+# Missing evidence is a break in a trajectory, not a reason to discard
+# every later observation or to fabricate a road between components.
+gps_a <- polaris_coordinate(37.751,-122.450)
+gps_b <- polaris_coordinate(37.757,-122.450)
+gps_remote <- polaris_coordinate(37.757,-122.451)
+a <- Filter(function(x) x$edge_id=="corr_1",
+            find_candidate_segments(corr_g,gps_a$lat,gps_a$lon,max_radius_meters=100))[[1L]]
+b <- Filter(function(x) x$edge_id=="corr_2",
+            find_candidate_segments(corr_g,gps_b$lat,gps_b$lon,max_radius_meters=100))[[1L]]
+remote <- Filter(function(x) x$edge_id=="par_2",
+                 find_candidate_segments(corr_g,gps_remote$lat,gps_remote$lon,max_radius_meters=100))[[1L]]
+gap <- viterbi_trellis_decode(corr_g,list(list(a),list(),list(b)),
+                              list(gps_a,gps_a,gps_b))
+assert_equal(length(gap$optimal_path),3L,"Candidate-free layer must retain observation slots")
+assert_true(is.null(gap$optimal_path[[2L]]),"Missing observation is an explicit NULL")
+assert_equal(length(gap$segments),2L,"Candidate-free layer splits paths")
+assert_equal(gap$segments[[1L]]$point_indices,1L,"First segment original index")
+assert_equal(gap$segments[[2L]]$point_indices,3L,"Second segment original index")
+assert_equal(gap$optimal_path[[3L]]$edge_id,"corr_2","Later segment is recovered")
+expected_gap <- emission_log_prob_gaussian(a$distance_meters)+emission_log_prob_gaussian(b$distance_meters)
+assert_true(isTRUE(all.equal(gap$log_likelihood, expected_gap,tolerance=1e-12)),
+            "Missing layer has no artificial transition probability")
+disjoint <- viterbi_trellis_decode(corr_g,list(list(a),list(remote)),list(gps_a,gps_remote))
+assert_equal(length(disjoint$segments),2L,"Disconnected road components cannot form one MAP path")
+assert_equal(disjoint$segments[[2L]]$matched_edges,"par_2","Disconnected result is separate")
+too_fast <- viterbi_trellis_decode(corr_g,list(list(a),list(b)),list(gps_a,gps_b),
+                                   timestamps=c(0,1))
+assert_equal(length(too_fast$segments),2L,"Physically impossible temporal path splits")
+assert_true(identical(transition_log_prob(Inf,1),-Inf),"Impossible transition is zero probability")
+assert_true(identical(transition_log_prob_temporal(1000,100,1),-Inf),
+            "Impossible speed is zero probability")
+
+# Public path uses original observation positions, including a remote miss.
+gap_trace <- data.frame(lat=c(37.751,38.0,37.757),lon=c(-122.450,-122.450,-122.450),
+                        timestamp=c(0,10,20))
+matched_gap <- polaris_map_match(corr_g,gap_trace,search_radius_meters=20)
+assert_equal(length(matched_gap$matched_points),2L,"Public matcher retains both valid sides")
+assert_equal(vapply(matched_gap$matched_points,function(x) x$ping_index,integer(1)),
+             c(1L,3L),"Original source observation indices retained")
+assert_equal(vapply(matched_gap$matched_points,function(x) x$segment_id,integer(1)),
+             c(1L,2L),"Unconnected output has explicit segment identity")
+assert_equal(length(matched_gap$segments),2L,"Public segment metadata is explicit")
+only_miss <- polaris_map_match(corr_g,gap_trace[2L,,drop=FALSE],search_radius_meters=20)
+assert_equal(only_miss$status,"NO_MATCH","No candidate is not successful")
+assert_true(identical(only_miss$log_likelihood,-Inf),"No-match likelihood is not zero")
+
+# A connected pair with known unique route retains its original joint
+# likelihood and is not split merely because a lower-scoring alternative exists.
+connected <- viterbi_trellis_decode(corr_g,list(list(a),list(b)),list(gps_a,gps_b))
+assert_equal(length(connected$segments),1L,"Reachable pair remains one segment")
+d_route <- compute_candidate_network_distance(corr_g,a,b)
+d_gc <- haversine_distance(gps_a$lat,gps_a$lon,gps_b$lat,gps_b$lon)
+joint <- expected_gap+transition_log_prob(d_route,d_gc)
+assert_true(isTRUE(all.equal(connected$log_likelihood,joint,tolerance=1e-12)),
+            "Connected joint likelihood is unchanged")
+cat("Segmented Viterbi: missing layer, disconnection, impossible speed, source indices and connected likelihood passed\n")
