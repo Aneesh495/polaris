@@ -97,3 +97,5 @@ routing costs; backtracking uses O(T K) stored scores and pointers.
 Literal single-candidate, missing-layer, disjoint-graph, impossible-speed,
 and reachable-pair controls distinguish separate emissions from genuine
 connected scores.
+
+If timestamps are absent, observation ordering is retained without treating index increments as measured seconds. The spatial transition density applies; no speed limit is inferred from an untimed sample interval.

@@ -202,3 +202,16 @@ joint <- expected_gap+transition_log_prob(d_route,d_gc)
 assert_true(isTRUE(all.equal(connected$log_likelihood,joint,tolerance=1e-12)),
             "Connected joint likelihood is unchanged")
 cat("Segmented Viterbi: missing layer, disconnection, impossible speed, source indices and connected likelihood passed\n")
+
+
+# Untimed GPS pings have ordering but no elapsed-second measurements.
+# An arbitrary synthetic one-second interval must not create a speed limit.
+untimed <- data.frame(lat=c(37.751,37.757),lon=c(-122.450,-122.450))
+timed <- transform(untimed,timestamp=c(0,30))
+untimed_result <- polaris_map_match(corr_g,untimed,search_radius_meters=20)
+timed_result <- polaris_map_match(corr_g,timed,search_radius_meters=20)
+assert_equal(length(untimed_result$segments),1L,"No timestamp: do not invent an impossible speed")
+assert_equal(length(timed_result$segments),1L,"Measured feasible speed remains connected")
+assert_equal(untimed_result$matched_edges,timed_result$matched_edges,"Untimed and feasible timed road path")
+assert_true(isTRUE(all.equal(untimed_result$log_likelihood,timed_result$log_likelihood,tolerance=1e-12)),
+            "Untimed inference uses the spatial transition density")
