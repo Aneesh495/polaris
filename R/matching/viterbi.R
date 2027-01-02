@@ -66,6 +66,7 @@ viterbi_trellis_decode <- function(graph, trellis_candidates, gps_coords,
   empty_result <- list(optimal_path = list(), log_likelihood = -Inf,
                        matched_edges = character(0), segments = list())
   if (T_steps == 0L) return(empty_result)
+  if (!is.null(timestamps)) timestamps <- as.numeric(timestamps)
 
   # Each layer holds the score of a real connected prefix. An impossible
   # transition is negative infinity, not a merely unlikely transition.
@@ -118,18 +119,28 @@ viterbi_trellis_decode <- function(graph, trellis_candidates, gps_coords,
       next
     }
 
+    # A supplied but invalid elapsed-time measurement cannot license a
+    # transition. Finalize the previous prefix before scoring this layer.
+    dt <- if (!is.null(timestamps) && length(timestamps) >= t) {
+      timestamps[t] - timestamps[t-1L]
+    } else NA_real_
+    if (!is.null(timestamps) && (!is.finite(dt) || dt <= 0)) {
+      finish_segment(t-1L)
+      segment_start <- t
+      V[[t]] <- emissions
+      B[[t]] <- integer(length(cands))
+      next
+    }
+
     prev <- trellis_candidates[[t-1L]]
     d_gc <- haversine_distance(gps_coords[[t-1L]]$lat, gps_coords[[t-1L]]$lon,
                                gps_coords[[t]]$lat, gps_coords[[t]]$lon)
-    dt <- if (!is.null(timestamps) && length(timestamps) >= t) {
-      as.numeric(timestamps[t] - timestamps[t-1L])
-    } else 0.0
     scores <- rep(-Inf, length(cands))
     back <- integer(length(cands))
     for (j in which(is.finite(emissions))) {
       for (i in which(is.finite(V[[t-1L]]))) {
         distance <- compute_candidate_network_distance(graph, prev[[i]], cands[[j]])
-        log_tr <- if (is.finite(dt) && dt > 0.0) {
+        log_tr <- if (!is.null(timestamps)) {
           transition_log_prob_temporal(distance, d_gc, dt=dt, beta=beta)
         } else {
           transition_log_prob(distance, d_gc, beta=beta)
