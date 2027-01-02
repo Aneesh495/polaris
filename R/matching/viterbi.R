@@ -54,7 +54,8 @@ compute_candidate_network_distance <- function(graph, cand1, cand2) {
 #' @param timestamps Numeric vector of timestamps (optional)
 #' @param sigma Measurement error std dev (default 4.07m)
 #' @param beta Transition scale parameter (default 3.0m)
-#' @return List with optimal_path (list of candidates), log_likelihood, matched_edges
+#' @return List with observation-aligned optimal_path (NULL for gaps), log_likelihood,
+#'   matched_edges and separate feasible segments with original point_indices
 #' @export
 viterbi_trellis_decode <- function(graph, trellis_candidates, gps_coords,
                                    gps_bearings = NULL,
@@ -62,141 +63,101 @@ viterbi_trellis_decode <- function(graph, trellis_candidates, gps_coords,
                                    sigma = DEFAULT_GPS_SIGMA,
                                    beta = DEFAULT_TRANSITION_BETA) {
   T_steps <- length(trellis_candidates)
-  if (T_steps == 0L) {
-    return(list(optimal_path = list(), log_likelihood = -Inf, matched_edges = character(0)))
-  }
+  empty_result <- list(optimal_path = list(), log_likelihood = -Inf,
+                       matched_edges = character(0), segments = list())
+  if (T_steps == 0L) return(empty_result)
 
-  # Check for empty candidate layers
-  valid_layers <- vapply(trellis_candidates, function(cands) length(cands) > 0L, logical(1))
-  if (!all(valid_layers)) {
-    # Some pings had no road candidate within radius
-    # Fall back gracefully to best effort on non-empty layers
-  }
-
-  # Trellis matrices: V[t, state_idx] and Backpointer B[t, state_idx]
+  # Each layer holds the score of a real connected prefix. An impossible
+  # transition is negative infinity, not a merely unlikely transition.
   V <- vector("list", T_steps)
   B <- vector("list", T_steps)
+  optimal_seq <- vector("list", T_steps)
+  segments <- list()
+  segment_start <- 0L
+  total_score <- 0.0
 
-  # Layer 1: Prior + Emission
-  cands_1 <- trellis_candidates[[1L]]
-  K_1 <- length(cands_1)
-  if (K_1 == 0L) {
-    return(list(optimal_path = list(), log_likelihood = -Inf, matched_edges = character(0)))
+  finish_segment <- function(last) {
+    if (segment_start == 0L) return(invisible(NULL))
+    indices <- seq.int(segment_start, last)
+    idx <- which.max(V[[last]])
+    score <- V[[last]][idx]
+    chosen <- vector("list", length(indices))
+    for (k in rev(seq_along(indices))) {
+      t <- indices[k]
+      chosen[[k]] <- trellis_candidates[[t]][[idx]]
+      optimal_seq[[t]] <<- chosen[[k]]
+      if (k > 1L) idx <- B[[t]][idx]
+    }
+    edges <- vapply(chosen, function(cand) cand$edge_id, character(1))
+    # Remove adjacent duplicates within this connected segment only.
+    edges <- edges[c(TRUE, edges[-1L] != edges[-length(edges)])]
+    segments[[length(segments)+1L]] <<- list(
+      point_indices = indices, optimal_path = chosen, matched_edges = edges,
+      log_likelihood = score)
+    total_score <<- total_score + score
+    segment_start <<- 0L
+    invisible(NULL)
   }
 
-  V[[1L]] <- numeric(K_1)
-  B[[1L]] <- integer(K_1)
+  for (t in seq_len(T_steps)) {
+    cands <- trellis_candidates[[t]]
+    bearing <- if (!is.null(gps_bearings) && length(gps_bearings) >= t) gps_bearings[t] else NULL
+    emissions <- vapply(cands, function(cand) emission_log_prob_with_heading(
+      cand$distance_meters, gps_bearing = bearing, road_bearing = cand$road_bearing,
+      is_oneway = cand$oneway, sigma = sigma), numeric(1))
+    emissions[!is.finite(emissions)] <- -Inf
 
-  b1 <- if (!is.null(gps_bearings) && length(gps_bearings) >= 1) gps_bearings[1L] else NULL
-
-  for (i in seq_len(K_1)) {
-    c_i <- cands_1[[i]]
-    log_em <- emission_log_prob_with_heading(
-      c_i$distance_meters,
-      gps_bearing = b1,
-      road_bearing = c_i$road_bearing,
-      is_oneway = c_i$oneway,
-      sigma = sigma
-    )
-    V[[1L]][i] <- log_em # Uniform prior: ln(1/K) cancels out
-  }
-
-  # Layers 2 to T
-  for (t in seq_len(T_steps)[-1L]) {
-    cands_prev <- trellis_candidates[[t - 1L]]
-    cands_curr <- trellis_candidates[[t]]
-    K_prev <- length(cands_prev)
-    K_curr <- length(cands_curr)
-
-    if (K_curr == 0L) {
-      V[[t]] <- numeric(0)
-      B[[t]] <- integer(0)
+    if (!any(is.finite(emissions))) {
+      finish_segment(t-1L)
+      next
+    }
+    if (segment_start == 0L) {
+      segment_start <- t
+      V[[t]] <- emissions
+      B[[t]] <- integer(length(cands))
       next
     }
 
-    V[[t]] <- rep(-Inf, K_curr)
-    B[[t]] <- integer(K_curr)
-
-    # Great circle distance between pings
-    d_gc <- haversine_distance(
-      gps_coords[[t - 1L]]$lat, gps_coords[[t - 1L]]$lon,
-      gps_coords[[t]]$lat, gps_coords[[t]]$lon
-    )
-
+    prev <- trellis_candidates[[t-1L]]
+    d_gc <- haversine_distance(gps_coords[[t-1L]]$lat, gps_coords[[t-1L]]$lon,
+                               gps_coords[[t]]$lat, gps_coords[[t]]$lon)
     dt <- if (!is.null(timestamps) && length(timestamps) >= t) {
-      as.numeric(timestamps[t] - timestamps[t - 1L])
+      as.numeric(timestamps[t] - timestamps[t-1L])
     } else 0.0
-
-    b_t <- if (!is.null(gps_bearings) && length(gps_bearings) >= t) gps_bearings[t] else NULL
-
-    for (j in seq_len(K_curr)) {
-      c_j <- cands_curr[[j]]
-      log_em <- emission_log_prob_with_heading(
-        c_j$distance_meters,
-        gps_bearing = b_t,
-        road_bearing = c_j$road_bearing,
-        is_oneway = c_j$oneway,
-        sigma = sigma
-      )
-
-      best_trans_val <- -Inf
-      best_prev_idx <- 1L
-
-      for (i in seq_len(K_prev)) {
-        c_i <- cands_prev[[i]]
-        d_route <- compute_candidate_network_distance(graph, c_i, c_j)
-
-        log_tr <- if (dt > 0.0) {
-          transition_log_prob_temporal(d_route, d_gc, dt = dt, beta = beta)
+    scores <- rep(-Inf, length(cands))
+    back <- integer(length(cands))
+    for (j in which(is.finite(emissions))) {
+      for (i in which(is.finite(V[[t-1L]]))) {
+        distance <- compute_candidate_network_distance(graph, prev[[i]], cands[[j]])
+        log_tr <- if (is.finite(dt) && dt > 0.0) {
+          transition_log_prob_temporal(distance, d_gc, dt=dt, beta=beta)
         } else {
-          transition_log_prob(d_route, d_gc, beta = beta)
+          transition_log_prob(distance, d_gc, beta=beta)
         }
-
-        total_cand <- V[[t - 1L]][i] + log_tr
-        if (total_cand > best_trans_val) {
-          best_trans_val <- total_cand
-          best_prev_idx <- i
+        score <- V[[t-1L]][i] + log_tr + emissions[j]
+        if (is.finite(score) && score > scores[j]) {
+          scores[j] <- score
+          back[j] <- i
         }
       }
+    }
 
-      V[[t]][j] <- best_trans_val + log_em
-      B[[t]][j] <- best_prev_idx
+    if (!any(is.finite(scores))) {
+      # No feasible extension: finalize the maximal connected prefix and
+      # restart from independent emissions at the present observation.
+      finish_segment(t-1L)
+      segment_start <- t
+      V[[t]] <- emissions
+      B[[t]] <- integer(length(cands))
+    } else {
+      V[[t]] <- scores
+      B[[t]] <- back
     }
   }
+  finish_segment(T_steps)
+  if (length(segments) == 0L) return(empty_result)
 
-  # Backtrack MAP sequence
-  final_scores <- V[[T_steps]]
-  if (length(final_scores) == 0L || all(is.infinite(final_scores))) {
-    return(list(optimal_path = list(), log_likelihood = -Inf, matched_edges = character(0)))
-  }
-
-  best_final_idx <- which.max(final_scores)
-  best_log_likelihood <- final_scores[best_final_idx]
-
-  optimal_seq <- vector("list", T_steps)
-  curr_idx <- best_final_idx
-
-  for (t in T_steps:1) {
-    optimal_seq[[t]] <- trellis_candidates[[t]][[curr_idx]]
-    if (t > 1) {
-      curr_idx <- B[[t]][curr_idx]
-      if (is.na(curr_idx) || curr_idx < 1L) curr_idx <- 1L
-    }
-  }
-
-  # Extract unique matched edge sequence
-  matched_edges <- character(0)
-  for (cand in optimal_seq) {
-    if (!is.null(cand) && !is.null(cand$edge_id)) {
-      if (length(matched_edges) == 0L || matched_edges[length(matched_edges)] != cand$edge_id) {
-        matched_edges <- c(matched_edges, cand$edge_id)
-      }
-    }
-  }
-
-  list(
-    optimal_path = optimal_seq,
-    log_likelihood = best_log_likelihood,
-    matched_edges = matched_edges
-  )
+  list(optimal_path = optimal_seq, log_likelihood = total_score,
+       matched_edges = unlist(lapply(segments, function(s) s$matched_edges), use.names=FALSE),
+       segments = segments)
 }

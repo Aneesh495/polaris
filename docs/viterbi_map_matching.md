@@ -69,3 +69,31 @@ For each GPS ping $P$ and road segment $AB$:
 ### 3.1 Directed partial-edge distances
 
 For a projection at fraction \(f\) of a road of length \(L\), legal departure costs are \((1-f)L\) to the target and, on a two-way road, \(fL\) to the source. Legal arrival has the complementary orientation. A projection exactly on a junction can use that endpoint at zero cost even on a one-way road. For each legal departure/arrival pair, add both partial lengths and the directed shortest-path distance between endpoints; minimize over these routes and any legal direct movement on the same edge. This handles roads meeting at either end without inventing a reverse directed arc. Nonnegative partial costs permit pruning when they already meet/exceed a known best route. At most four endpoint queries per transition; a two-road tree oracle checks all 192 combinations of direction flags, fractions and same/cross-road direction. A shorter alternative path may beat direct same-edge travel in an arbitrary graph. This is an edge-length distance model, not turn-restriction enforcement.
+
+
+## Connected segment boundaries
+
+The log-space recurrence treats graph-disconnected transitions and
+physically infeasible positive-time transitions as zero probability
+(log score = negative infinity), not as a large finite penalty.
+If a layer has no finite emission, its original observation slot remains
+empty. If a layer has finite candidate states but no feasible extension
+of any reachable state in the previous layer, the previous maximal
+connected prefix is backtracked, and an independent segment starts at
+the new observation. It is not a route across the break.
+
+For each segment, the usual Viterbi maximum over connected predecessors
+is applied independently; its reported score is the maximal emission
+and transition sum on that segment under the existing uniform-prior
+convention. Total matched score is the sum of independent segment scores,
+not a joint probability for an uninterrupted path. With no usable segment
+the score is negative infinity. Public matching returns original one-based
+ping indices and segment IDs, and a separate segment-to-edge sequence.
+The legacy aggregate matched-edge list is a summary, not a continuous route.
+
+For a segment with T observations and at most K candidates per layer,
+the recurrence still performs O(T K^2) possible transitions plus native
+routing costs; backtracking uses O(T K) stored scores and pointers.
+Literal single-candidate, missing-layer, disjoint-graph, impossible-speed,
+and reachable-pair controls distinguish separate emissions from genuine
+connected scores.

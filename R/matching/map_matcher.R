@@ -24,7 +24,9 @@ polaris_map_match <- function(graph, trace,
                               sigma = DEFAULT_GPS_SIGMA,
                               beta = DEFAULT_TRANSITION_BETA) {
   if (nrow(trace) == 0L) {
-    return(structure(list(points = list(), edges = character(0), status = "EMPTY_TRACE"),
+    return(structure(list(points = list(), edges = character(0), matched_points = list(),
+                          matched_edges = character(0), segments = list(), log_likelihood = -Inf,
+                          total_pings = 0L, status = "EMPTY_TRACE"),
                      class = "polaris_matched_trace"))
   }
 
@@ -63,6 +65,7 @@ polaris_map_match <- function(graph, trace,
 
   all_matched_points <- list()
   all_matched_edges <- character(0)
+  all_segments <- list()
   total_log_likelihood <- 0.0
 
   for (seg_idx in seq_len(length(split_indices) - 1L)) {
@@ -109,24 +112,23 @@ polaris_map_match <- function(graph, trace,
       beta = beta
     )
 
-    if (length(viterbi_res$optimal_path) > 0L) {
-      for (k in seq_along(viterbi_res$optimal_path)) {
-        cand <- viterbi_res$optimal_path[[k]]
-        if (!is.null(cand)) {
-          all_matched_points[[length(all_matched_points) + 1L]] <- list(
-            raw_lat = seg_lats[k],
-            raw_lon = seg_lons[k],
-            snapped_lat = cand$proj_lat,
-            snapped_lon = cand$proj_lon,
-            edge_id = cand$edge_id,
-            distance_meters = cand$distance_meters
-          )
-        }
+    for (result_segment in viterbi_res$segments) {
+      segment_id <- length(all_segments)+1L
+      indices <- as.integer(start_i-1L+result_segment$point_indices)
+      for (k in seq_along(indices)) {
+        cand <- result_segment$optimal_path[[k]]
+        point <- result_segment$point_indices[k]
+        all_matched_points[[length(all_matched_points)+1L]] <- list(
+          raw_lat = seg_lats[point], raw_lon = seg_lons[point],
+          snapped_lat = cand$proj_lat, snapped_lon = cand$proj_lon,
+          edge_id = cand$edge_id, distance_meters = cand$distance_meters,
+          ping_index = indices[k], segment_id = segment_id)
       }
-      all_matched_edges <- c(all_matched_edges, viterbi_res$matched_edges)
-      if (!is.infinite(viterbi_res$log_likelihood)) {
-        total_log_likelihood <- total_log_likelihood + viterbi_res$log_likelihood
-      }
+      all_segments[[segment_id]] <- list(segment_id = segment_id, point_indices = indices,
+        matched_edges = result_segment$matched_edges,
+        log_likelihood = result_segment$log_likelihood)
+      all_matched_edges <- c(all_matched_edges, result_segment$matched_edges)
+      total_log_likelihood <- total_log_likelihood + result_segment$log_likelihood
     }
   }
 
@@ -134,7 +136,8 @@ polaris_map_match <- function(graph, trace,
     list(
       matched_points = all_matched_points,
       matched_edges = unique(all_matched_edges),
-      log_likelihood = total_log_likelihood,
+      segments = all_segments,
+      log_likelihood = if (length(all_segments)>0L) total_log_likelihood else -Inf,
       total_pings = n_points,
       status = if (length(all_matched_points) > 0) "SUCCESS" else "NO_MATCH"
     ),

@@ -17,8 +17,8 @@ DEFAULT_TRANSITION_BETA <- 3.0
 #' @export
 transition_log_prob <- function(route_distance, great_circle_distance,
                                 beta = DEFAULT_TRANSITION_BETA) {
-  if (is.infinite(route_distance) || route_distance < 0.0) {
-    return(-1e6) # Disconnected states or invalid path
+  if (!is.finite(route_distance) || route_distance < 0.0) {
+    return(-Inf) # Zero probability for disconnected or invalid paths
   }
 
   d_gc <- max(0.0, as.numeric(great_circle_distance))
@@ -47,12 +47,13 @@ transition_log_prob <- function(route_distance, great_circle_distance,
 transition_log_prob_temporal <- function(route_distance, great_circle_distance,
                                          dt, max_speed_mps = 45.0,
                                          beta = DEFAULT_TRANSITION_BETA) {
-  if (dt <= 0.0) return(transition_log_prob(route_distance, great_circle_distance, beta = beta))
+  if (!is.finite(route_distance) || route_distance < 0.0) return(-Inf)
+  if (!is.finite(dt) || dt <= 0.0) return(transition_log_prob(route_distance, great_circle_distance, beta = beta))
 
   implied_speed <- route_distance / dt
   if (implied_speed > max_speed_mps) {
     # Teleportation or physically impossible speed
-    return(-1e6)
+    return(-Inf)
   }
 
   base_log_p <- transition_log_prob(route_distance, great_circle_distance, beta = beta)
