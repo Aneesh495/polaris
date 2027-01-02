@@ -273,3 +273,28 @@ for (bad in list(c(0,0),c(1,0),c(0,Inf),c(0,NA),0)) {
   assert_true(inherits(failure,"error"),"Standalone kinematic inference rejects invalid time intervals")
 }
 cat("Kalman clock units: numeric/POSIXct agreement, sub-second velocity and five invalid intervals\n")
+
+# When measurement variance is tiny relative to the initial velocity
+# uncertainty, K rounds to one. The covariance must still retain the
+# measurement noise and prior position uncertainty instead of collapsing.
+sigma <- 1e-8
+rvar <- sigma^2
+innovation <- 3*sigma
+north_m <- c(0,1,2+innovation)
+metric_lats <- north_m / EARTH_RADIUS_MEAN * 180/pi
+tiny_cov <- polaris_kalman_filter(metric_lats,rep(0,3),c(0,1,2),
+  gps_noise_sigma=sigma,accel_noise_sigma=0,outlier_threshold_nis=4)
+# Scalar one-axis reference: for the first prediction P=[100+r,100;100,100].
+# Its posterior position/cross/velocity entries are
+# r*(100+r)/(100+2r), r*100/(100+2r), 200*r/(100+2r)
+# without subtracting nearly equal numbers. The next predicted variance
+# is their weighted sum, yielding this second-update gain and NIS.
+pred_var <- rvar*(500+rvar)/(100+2*rvar)
+expected_nis <- innovation^2/(pred_var+rvar)
+expected_correction <- innovation*pred_var/(pred_var+rvar)
+observed <- tiny_cov$lat[3L]*pi/180*EARTH_RADIUS_MEAN-2
+assert_true(expected_nis<4 && !tiny_cov$is_outlier[3L],
+            "Resolved covariance must not falsely reject the third observation")
+assert_true(abs(observed-expected_correction)<1e-12,
+            "Third-state correction matches independent stable scalar covariance")
+cat("Kalman covariance: retained measurement and initial uncertainty, scalar reference\n")
