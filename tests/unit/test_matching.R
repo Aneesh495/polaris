@@ -215,3 +215,34 @@ assert_equal(length(timed_result$segments),1L,"Measured feasible speed remains c
 assert_equal(untimed_result$matched_edges,timed_result$matched_edges,"Untimed and feasible timed road path")
 assert_true(isTRUE(all.equal(untimed_result$log_likelihood,timed_result$log_likelihood,tolerance=1e-12)),
             "Untimed inference uses the spatial transition density")
+
+# An explicit invalid clock is not an untimed trace: split at every
+# untrusted interval and keep independently matchable observations.
+for (clock in list(c(10,10), c(10,9), c(NA_real_,30),
+                   c(0,Inf), c(Inf,Inf), c(0,NA_real_))) {
+  bad <- tryCatch(viterbi_trellis_decode(corr_g,list(list(a),list(b)),
+                                         list(gps_a,gps_b),timestamps=clock),
+                  error=function(e) e)
+  assert_true(!inherits(bad,"error"),"Invalid measured interval cannot throw")
+  assert_equal(length(bad$segments),2L,"Invalid measured interval cannot imply continuity")
+  assert_equal(bad$segments[[1L]]$point_indices,1L,"First source index retained")
+  assert_equal(bad$segments[[2L]]$point_indices,2L,"Second source index retained")
+  assert_true(isTRUE(all.equal(bad$log_likelihood,expected_gap,tolerance=1e-12)),
+              "Independent emissions only across invalid clock")
+}
+clock_trace <- trace_df
+clock_trace$timestamp <- c(0,30,NA,90,120,120)
+for (filter in c(FALSE,TRUE)) {
+  broken <- tryCatch(polaris_map_match(corr_g,clock_trace,search_radius_meters=150,
+                                       use_kalman=filter),error=function(e) e)
+  assert_true(!inherits(broken,"error"),"Public matcher handles missing/decreasing timestamps")
+  assert_equal(length(broken$matched_points),6L,"Every spatially valid ping retained")
+  assert_equal(lapply(broken$segments,function(seg) seg$point_indices),
+               list(1:2,3L,4:5,6L),"Kalman must not bridge invalid measured intervals")
+}
+# Without timestamps the public filter option may not invent seconds or
+# a heading. Independently compare the no-filter spatial result.
+untimed_filtered <- polaris_map_match(corr_g,untimed,search_radius_meters=20,use_kalman=TRUE)
+assert_equal(untimed_filtered$segments,untimed_result$segments,
+             "Untimed trace must stay spatial even when requesting a kinematic filter")
+cat("Clock validity: six malformed intervals, filter reset at every boundary, untimed spatial inference\n")
