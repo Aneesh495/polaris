@@ -8,7 +8,7 @@
 #'
 #' @param lats Numeric vector of raw GPS latitudes
 #' @param lons Numeric vector of raw GPS longitudes
-#' @param timestamps Numeric vector of POSIXct or epoch seconds
+#' @param timestamps POSIXct or numeric epoch seconds, finite and strictly increasing
 #' @param gps_noise_sigma Measurement error standard deviation in meters (default 4.0m)
 #' @param accel_noise_sigma Driver acceleration process noise in m/s^2 (default 1.5 m/s^2)
 #' @param outlier_threshold_nis Chi-squared outlier rejection threshold on NIS (default 9.21)
@@ -19,6 +19,16 @@ polaris_kalman_filter <- function(lats, lons, timestamps,
                                   accel_noise_sigma = 1.5,
                                   outlier_threshold_nis = 9.21) {
   n <- length(lats)
+  # POSIXct subtraction returns a difftime whose units may be minutes,
+  # hours or days. Convert the endpoints to epoch seconds first.
+  timestamps <- as.numeric(timestamps)
+  if (length(lons) != n || length(timestamps) != n || any(!is.finite(timestamps))) {
+    stop("Kalman filter requires one finite timestamp per coordinate",call.=FALSE)
+  }
+  intervals <- diff(timestamps)
+  if (any(!is.finite(intervals) | intervals <= 0)) {
+    stop("Kalman filter requires strictly increasing measured seconds",call.=FALSE)
+  }
   if (n == 0L) {
     return(data.frame(lat = numeric(0), lon = numeric(0),
                       speed_mps = numeric(0), heading_deg = numeric(0),
@@ -51,7 +61,7 @@ polaris_kalman_filter <- function(lats, lons, timestamps,
   # Initialize state: x = [e, n, v_e, v_n]^T
   p0 <- geo_to_planar(lats[1L], lons[1L])
   p1 <- geo_to_planar(lats[2L], lons[2L])
-  dt0 <- max(0.1, as.numeric(timestamps[2L] - timestamps[1L]))
+  dt0 <- intervals[1L]
   v_e0 <- (p1[1] - p0[1]) / dt0
   v_n0 <- (p1[2] - p0[2]) / dt0
 
@@ -81,7 +91,7 @@ polaris_kalman_filter <- function(lats, lons, timestamps,
   out_is_outlier[1L] <- FALSE
 
   for (k in 2:n) {
-    dt <- max(0.01, as.numeric(timestamps[k] - timestamps[k - 1L]))
+    dt <- intervals[k-1L]
 
     # State transition matrix F
     F <- matrix(c(1, 0, dt, 0,

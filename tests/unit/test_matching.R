@@ -246,3 +246,30 @@ untimed_filtered <- polaris_map_match(corr_g,untimed,search_radius_meters=20,use
 assert_equal(untimed_filtered$segments,untimed_result$segments,
              "Untimed trace must stay spatial even when requesting a kinematic filter")
 cat("Clock validity: six malformed intervals, filter reset at every boundary, untimed spatial inference\n")
+
+# POSIXct subtraction can produce a difftime in minutes rather than
+# seconds. The exported filter promises epoch seconds in either form.
+latitudes <- c(37.751,37.752,37.753)
+longitudes <- rep(-122.450,3)
+epoch_seconds <- c(0,120,240)
+clock_numeric <- polaris_kalman_filter(latitudes,longitudes,epoch_seconds)
+clock_posix <- polaris_kalman_filter(latitudes,longitudes,
+  as.POSIXct(epoch_seconds,origin="1970-01-01",tz="UTC"))
+assert_true(isTRUE(all.equal(clock_numeric,clock_posix,tolerance=1e-12)),
+            "POSIXct and numeric clocks must produce identical states")
+expected_speed <- abs(latitudes[2L]-latitudes[1L])*pi/180*EARTH_RADIUS_MEAN/120
+assert_true(isTRUE(all.equal(clock_posix$speed_mps[1L],expected_speed,tolerance=1e-10)),
+            "Initial velocity is metres per actual second")
+
+# A positive measured interval is not an arbitrary minimum duration.
+tiny_lats <- c(37.751,37.751000001)
+tiny <- polaris_kalman_filter(tiny_lats,rep(-122.450,2),c(0,0.001))
+expected_tiny <- abs(diff(tiny_lats))*pi/180*EARTH_RADIUS_MEAN/0.001
+assert_true(isTRUE(all.equal(tiny$speed_mps[1L],as.numeric(expected_tiny),tolerance=1e-10)),
+            "Positive sub-second interval preserves measured velocity")
+for (bad in list(c(0,0),c(1,0),c(0,Inf),c(0,NA),0)) {
+  failure <- tryCatch(polaris_kalman_filter(tiny_lats,rep(-122.450,2),bad),
+                      error=function(e) e)
+  assert_true(inherits(failure,"error"),"Standalone kinematic inference rejects invalid time intervals")
+}
+cat("Kalman clock units: numeric/POSIXct agreement, sub-second velocity and five invalid intervals\n")
