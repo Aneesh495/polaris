@@ -10,7 +10,8 @@
 #' @param trace Data frame with lat, lon, and optional timestamp, speed, bearing
 #' @param search_radius_meters Max spatial candidate radius in meters (default 50m)
 #' @param max_candidates Maximum candidate segments per observation (default 8)
-#' @param use_kalman Logical, whether to pre-filter GPS jitter via Extended Kalman Filter
+#' @param use_kalman Logical, pre-filter GPS jitter separately within valid timed segments.
+#'   Untimed traces and singleton segments are not kinematically filtered.
 #' @param max_gap_seconds Temporal threshold to split disconnected trace segments (default 120s)
 #' @param sigma Measurement error std dev (default 4.07m)
 #' @param beta Transition scale parameter (default 3.0m)
@@ -35,33 +36,23 @@ polaris_map_match <- function(graph, trace,
 
   raw_lats <- as.numeric(trace$lat)
   raw_lons <- as.numeric(trace$lon)
-  raw_times <- if (has_time) as.numeric(trace$timestamp) else seq_along(raw_lats)
+  raw_times <- if (has_time) as.numeric(trace$timestamp) else NULL
   raw_bearings <- if (has_bearing) as.numeric(trace$bearing) else rep(NA_real_, length(raw_lats))
 
-  # Optional Kalman filter pass
-  if (use_kalman && length(raw_lats) >= 2) {
-    kf_res <- polaris_kalman_filter(raw_lats, raw_lons, raw_times)
-    proc_lats <- kf_res$lat
-    proc_lons <- kf_res$lon
-    proc_bearings <- kf_res$heading_deg
-  } else {
-    proc_lats <- raw_lats
-    proc_lons <- raw_lons
-    proc_bearings <- raw_bearings
-  }
+  n_points <- length(raw_lats)
 
-  n_points <- length(proc_lats)
-
-  # Detect temporal gaps and split into independent sub-trajectories
+  # Segment the observed clock before any velocity estimation. A bad
+  # measured interval is a boundary; an entirely untimed trace is spatial.
   split_indices <- 1L
-  if (n_points > 1) {
-    for (i in 2:n_points) {
-      if ((raw_times[i] - raw_times[i - 1L]) > max_gap_seconds) {
-        split_indices <- c(split_indices, i)
+  if (has_time && n_points > 1L) {
+    for (i in seq.int(2L,n_points)) {
+      dt <- raw_times[i] - raw_times[i-1L]
+      if (!is.finite(dt) || dt <= 0 || dt > max_gap_seconds) {
+        split_indices <- c(split_indices,i)
       }
     }
   }
-  split_indices <- c(split_indices, n_points + 1L)
+  split_indices <- c(split_indices,n_points+1L)
 
   all_matched_points <- list()
   all_matched_edges <- character(0)
@@ -75,10 +66,19 @@ polaris_map_match <- function(graph, trace,
 
     if (seg_len <= 0L) next
 
-    seg_lats <- proc_lats[start_i:end_i]
-    seg_lons <- proc_lons[start_i:end_i]
-    seg_times <- raw_times[start_i:end_i]
-    seg_bearings <- proc_bearings[start_i:end_i]
+    seg_lats <- raw_lats[start_i:end_i]
+    seg_lons <- raw_lons[start_i:end_i]
+    seg_times <- if (has_time) raw_times[start_i:end_i] else NULL
+    seg_bearings <- raw_bearings[start_i:end_i]
+
+    # Each timed segment has its own initial state. A singleton or
+    # untimed observation has no measured velocity to estimate.
+    if (use_kalman && has_time && seg_len >= 2L) {
+      kf_res <- polaris_kalman_filter(seg_lats,seg_lons,seg_times)
+      seg_lats <- kf_res$lat
+      seg_lons <- kf_res$lon
+      seg_bearings <- kf_res$heading_deg
+    }
 
     # Gather candidates for each point in sub-segment
     trellis_cands <- vector("list", seg_len)
