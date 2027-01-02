@@ -72,3 +72,37 @@ assert_true("corr_1" %in% match_result$matched_edges, "corr_1 must be matched")
 assert_true("corr_2" %in% match_result$matched_edges, "corr_2 must be matched")
 assert_true("corr_3" %in% match_result$matched_edges, "corr_3 must be matched")
 assert_true(!("par_1" %in% match_result$matched_edges), "Parallel road must not be matched")
+
+# Independent two-road tree: the only cross-road connection is their common
+# source. Enumerate direction flags and exact projection fractions. The old
+# exit-through-target/enter-through-source shortcut incorrectly treats
+# a bidirectional road as one-way in this calculation.
+failures <- character()
+checks <- 0L
+for (one_a in c(FALSE, TRUE)) for (one_b in c(FALSE, TRUE)) {
+  tree <- polaris_graph()
+  tree$add_node("j", 0, 0)
+  tree$add_node("a", 0, 0.001)
+  tree$add_node("b", 0.002, 0)
+  tree$add_edge("a-road", "j", "a", distance = 100, oneway = one_a)
+  tree$add_edge("b-road", "j", "b", distance = 200, oneway = one_b)
+  tree$build_csr()
+  for (f in c(0, 0.1, 0.5, 1)) for (g in c(0, 0.25, 0.7, 1)) {
+    a <- list(edge_id = "a-road", fraction = f)
+    b <- list(edge_id = "b-road", fraction = g)
+    cases <- list(
+      list(a,b,if (!one_a || f == 0) f*100+g*200 else Inf),
+      list(b,a,if (!one_b || g == 0) g*200+f*100 else Inf),
+      list(a,list(edge_id="a-road",fraction=g),if (!one_a || g>=f) abs(g-f)*100 else Inf))
+    for (case in cases) {
+      got <- compute_candidate_network_distance(tree, case[[1]], case[[2]])
+      expected <- case[[3]]
+      checks <- checks + 1L
+      if (!isTRUE(all.equal(got, expected, tolerance=1e-10)))
+        failures <- c(failures, sprintf("got %.2f want %.2f at %.2f/%.2f",got,expected,f,g))
+    }
+  }
+}
+cat(sprintf("Partial directed edge distance: %d / %d mismatches; %s\n",
+            length(failures), checks, paste(head(failures,4),collapse="; ")))
+assert_true(length(failures)==0L,"Projection distance must use every legal endpoint")
