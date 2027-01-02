@@ -298,3 +298,27 @@ assert_true(expected_nis<4 && !tiny_cov$is_outlier[3L],
 assert_true(abs(observed-expected_correction)<1e-12,
             "Third-state correction matches independent stable scalar covariance")
 cat("Kalman covariance: retained measurement and initial uncertainty, scalar reference\n")
+
+# On a local equatorial route, crossing the antimeridian is a short
+# signed arc, not almost a full lap. The longitude-shifted reference
+# trace traverses the same local geometry without crossing the seam.
+for (direction in c(1,-1)) {
+  seam <- direction*c(179.999,-179.999,-179.997)
+  ordinary <- direction*c(0,0.002,0.004)
+  seconds <- c(0,20,40)
+  across <- polaris_kalman_filter(rep(0,3),seam,seconds)
+  reference <- polaris_kalman_filter(rep(0,3),ordinary,seconds)
+  expect_speed <- EARTH_RADIUS_MEAN*0.002*pi/180/20
+  assert_true(abs(across$speed_mps[1L]-expect_speed)<1e-8,
+              "Dateline initialization must use the short equatorial arc")
+  assert_true(max(abs(across$speed_mps-reference$speed_mps))<1e-8,
+              "Dateline path has the same velocity as a longitude-shifted trace")
+  assert_true(all(!across$is_outlier),"Dateline crossing is not a GPS outlier")
+  expected_heading <- if(direction==1) 90 else 270
+  assert_true(max(abs(across$heading_deg-expected_heading))<1e-8,
+              "Short arc preserves east/west heading")
+  assert_true(all(across$lon>=-180 & across$lon<180),"Output longitudes remain canonical")
+  lon_error <- ((across$lon-seam+180)%%360)-180
+  assert_true(max(abs(lon_error))<1e-8,"Local prediction wraps to the observed longitude")
+}
+cat("Kalman longitude seam: equivalent shifted traces in both directions\n")
