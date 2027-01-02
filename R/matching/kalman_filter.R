@@ -29,13 +29,20 @@ polaris_kalman_filter <- function(lats, lons, timestamps,
   if (any(!is.finite(intervals) | intervals <= 0)) {
     stop("Kalman filter requires strictly increasing measured seconds",call.=FALSE)
   }
+  # Select the local representative of each angular displacement.
+  # Do not add/subtract 180 for already-local values: that can lose
+  # small displacements through cancellation.
+  wrap_longitude <- function(value) {
+    ifelse(value < -180 | value >= 180,
+           value - 360*floor((value + 180)/360), value)
+  }
   if (n == 0L) {
     return(data.frame(lat = numeric(0), lon = numeric(0),
                       speed_mps = numeric(0), heading_deg = numeric(0),
                       is_outlier = logical(0)))
   }
   if (n == 1L) {
-    return(data.frame(lat = lats, lon = lons,
+    return(data.frame(lat = lats, lon = wrap_longitude(lons),
                       speed_mps = 0.0, heading_deg = 0.0,
                       is_outlier = FALSE))
   }
@@ -47,14 +54,14 @@ polaris_kalman_filter <- function(lats, lons, timestamps,
 
   # Convert geographic to planar meters (East, North)
   geo_to_planar <- function(lt, ln) {
-    e <- (ln - ref_lon) * DEG_TO_RAD * EARTH_RADIUS_MEAN * cos_ref
+    e <- wrap_longitude(ln - ref_lon) * DEG_TO_RAD * EARTH_RADIUS_MEAN * cos_ref
     n <- (lt - ref_lat) * DEG_TO_RAD * EARTH_RADIUS_MEAN
     c(e, n)
   }
 
   planar_to_geo <- function(e, n) {
     lt <- ref_lat + (n / EARTH_RADIUS_MEAN) * RAD_TO_DEG
-    ln <- ref_lon + (e / (EARTH_RADIUS_MEAN * cos_ref)) * RAD_TO_DEG
+    ln <- wrap_longitude(ref_lon + (e / (EARTH_RADIUS_MEAN * cos_ref)) * RAD_TO_DEG)
     c(lat = lt, lon = ln)
   }
 
@@ -85,7 +92,7 @@ polaris_kalman_filter <- function(lats, lons, timestamps,
 
   # Record initial point
   out_lats[1L] <- lats[1L]
-  out_lons[1L] <- lons[1L]
+  out_lons[1L] <- wrap_longitude(lons[1L])
   out_speeds[1L] <- sqrt(v_e0^2 + v_n0^2)
   out_headings[1L] <- (atan2(v_e0, v_n0) * RAD_TO_DEG + 360.0) %% 360.0
   out_is_outlier[1L] <- FALSE
