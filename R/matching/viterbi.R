@@ -102,7 +102,7 @@ viterbi_trellis_decode <- function(graph, trellis_candidates, gps_coords,
   }
 
   # Layers 2 to T
-  for (t in 2:T_steps) {
+  for (t in seq_len(T_steps)[-1L]) {
     cands_prev <- trellis_candidates[[t - 1L]]
     cands_curr <- trellis_candidates[[t]]
     K_prev <- length(cands_prev)
