@@ -65,3 +65,7 @@ For each GPS ping $P$ and road segment $AB$:
 3. The projected coordinate is:
    $$X = A + t^* (B - A)$$
 4. Cross-track error is the geodesic distance from $P$ to $X$.
+
+### 3.1 Directed partial-edge distances
+
+For a projection at fraction \(f\) of a road of length \(L\), legal departure costs are \((1-f)L\) to the target and, on a two-way road, \(fL\) to the source. Legal arrival has the complementary orientation. A projection exactly on a junction can use that endpoint at zero cost even on a one-way road. For each legal departure/arrival pair, add both partial lengths and the directed shortest-path distance between endpoints; minimize over these routes and any legal direct movement on the same edge. This handles roads meeting at either end without inventing a reverse directed arc. Nonnegative partial costs permit pruning when they already meet/exceed a known best route. At most four endpoint queries per transition; a two-road tree oracle checks all 192 combinations of direction flags, fractions and same/cross-road direction. A shorter alternative path may beat direct same-edge travel in an arbitrary graph. This is an edge-length distance model, not turn-restriction enforcement.
