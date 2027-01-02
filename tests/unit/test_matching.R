@@ -106,3 +106,41 @@ for (one_a in c(FALSE, TRUE)) for (one_b in c(FALSE, TRUE)) {
 cat(sprintf("Partial directed edge distance: %d / %d mismatches; %s\n",
             length(failures), checks, paste(head(failures,4),collapse="; ")))
 assert_true(length(failures)==0L,"Projection distance must use every legal endpoint")
+
+
+# A one-layer trellis contains emissions only; no transition is necessary.
+# Compare the selected state against an explicitly enumerated emission oracle.
+gps <- polaris_coordinate(37.751, -122.450)
+candidates <- find_candidate_segments(corr_g, gps$lat, gps$lon,
+                                     gps_bearing=0, max_radius_meters=150,
+                                     max_candidates=8L)
+assert_true(length(candidates)>1L,"Singleton test requires competing road states")
+scores <- vapply(candidates,function(cand)
+  emission_log_prob_with_heading(cand$distance_meters, gps_bearing=0,
+                                 road_bearing=cand$road_bearing,
+                                 is_oneway=cand$oneway, sigma=4.07),numeric(1))
+single <- tryCatch(viterbi_trellis_decode(corr_g,list(candidates),list(gps),
+                                         gps_bearings=0,sigma=4.07),
+                   error=function(e) e)
+assert_true(!inherits(single,"error"),"Single-layer trellis must not attempt a nonexistent transition")
+assert_equal(length(single$optimal_path),1L,"One candidate must be selected")
+assert_equal(single$optimal_path[[1L]]$edge_id,candidates[[which.max(scores)]]$edge_id,
+             "Singleton selects maximal emission")
+assert_true(isTRUE(all.equal(single$log_likelihood,max(scores),tolerance=1e-12)),
+            "Singleton likelihood equals maximum emission")
+empty <- viterbi_trellis_decode(corr_g,list(list()),list(gps))
+assert_equal(length(empty$optimal_path),0L,"No-candidate singleton has no path")
+assert_true(identical(empty$log_likelihood,-Inf),"No-candidate likelihood is negative infinity")
+
+one_ping <- polaris_map_match(corr_g,trace_df[1L,,drop=FALSE],search_radius_meters=150)
+assert_equal(one_ping$status,"SUCCESS","Public matcher accepts one ping")
+assert_equal(length(one_ping$matched_points),1L,"Public singleton yields one projected point")
+assert_equal(one_ping$matched_points[[1L]]$edge_id,"corr_1","Singleton projects to correct road")
+gapped <- trace_df[c(1L,3L,5L),,drop=FALSE]
+gapped$timestamp <- c(1,500,1000)
+gap_result <- polaris_map_match(corr_g,gapped,search_radius_meters=150,max_gap_seconds=120)
+assert_equal(gap_result$status,"SUCCESS","Temporal gaps can yield singleton segments")
+assert_equal(length(gap_result$matched_points),3L,"All independent singleton segments retained")
+assert_equal(vapply(gap_result$matched_points,function(p) p$edge_id,character(1)),
+             c("corr_1","corr_2","corr_3"),"Every singleton projects independently")
+cat("Singleton map matching: exact emission, no candidate, public single ping and three separated pings passed\n")
