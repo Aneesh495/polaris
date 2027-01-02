@@ -107,7 +107,7 @@ polaris_map_match <- function(graph, trace,
       trellis_candidates = trellis_cands,
       gps_coords = gps_coords,
       gps_bearings = seg_bearings,
-      timestamps = seg_times,
+      timestamps = if (has_time) seg_times else NULL,
       sigma = sigma,
       beta = beta
     )
