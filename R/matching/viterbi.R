@@ -10,33 +10,36 @@
 compute_candidate_network_distance <- function(graph, cand1, cand2) {
   e1 <- graph$get_edge(cand1$edge_id)
   e2 <- graph$get_edge(cand2$edge_id)
-
-  if (cand1$edge_id == cand2$edge_id) {
-    # Same road segment
-    frac_diff <- cand2$fraction - cand1$fraction
-    if (frac_diff >= 0.0) {
-      return(frac_diff * e1$distance)
-    } else if (!e1$oneway) {
-      return(abs(frac_diff) * e1$distance)
+  f1 <- cand1$fraction
+  f2 <- cand2$fraction
+  # Direct movement within the same segment is one candidate, not a
+  # substitute for the shortest directed network route.
+  best <- Inf
+  if (cand1$edge_id == cand2$edge_id && (f2 >= f1 || !e1$oneway)) {
+    best <- abs(f2 - f1) * e1$distance
+  }
+  # Each projected point can depart/arrive through the appropriate endpoint.
+  # An exact junction endpoint requires no traversal against a one-way link.
+  exits <- list(list(node=e1$target, cost=(1-f1)*e1$distance))
+  if (!e1$oneway || f1 == 0) {
+    exits[[length(exits)+1L]] <- list(node=e1$source, cost=f1*e1$distance)
+  }
+  entries <- list(list(node=e2$source, cost=f2*e2$distance))
+  if (!e2$oneway || f2 == 1) {
+    entries[[length(entries)+1L]] <- list(node=e2$target, cost=(1-f2)*e2$distance)
+  }
+  for (exit in exits) for (entry in entries) {
+    partial <- exit$cost + entry$cost
+    if (partial >= best) next
+    if (exit$node == entry$node) {
+      best <- partial
+    } else {
+      route <- polaris_dijkstra(graph, source_id=exit$node, target_id=entry$node,
+                                 metric="distance")
+      if (route$status == "OK") best <- min(best, partial + route$total_distance)
     }
   }
-
-  # Different edges: distance from cand1 to target of e1, plus shortest path
-  # from target(e1) to source(e2), plus distance from source(e2) to cand2
-  rem1 <- (1.0 - cand1$fraction) * e1$distance
-  enter2 <- cand2$fraction * e2$distance
-
-  if (e1$target == e2$source) {
-    return(rem1 + enter2)
-  }
-
-  # Query shortest path between intermediate intersections
-  path_res <- polaris_dijkstra(graph, source_id = e1$target, target_id = e2$source)
-  if (path_res$status != "OK" || is.infinite(path_res$total_distance)) {
-    return(Inf)
-  }
-
-  rem1 + path_res$total_distance + enter2
+  best
 }
 
 #' Log-Space Viterbi Trellis Decoder
